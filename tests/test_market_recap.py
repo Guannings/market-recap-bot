@@ -238,3 +238,177 @@ def test_build_html_and_text_render_without_network():
     assert "Market Recap" in html and "Snapshot" in html
     assert "Asia-Pacific" in html          # new section renders when asia present
     assert "TL;DR" in text and "ASIA-PACIFIC" in text.upper()
+
+
+# ---------------------------------------------------------------------------
+# Source blocklist: domains match on a hostname boundary, not as substrings
+# ---------------------------------------------------------------------------
+def test_blocked_domains_do_not_block_lookalike_hosts():
+    # "t.co" used to block every host ending in ...t.co / ...t.com, which
+    # silently removed Decrypt (a listed crypto desk) from every recap.
+    assert m._blocked("https://decrypt.co/384288/some-story") is False
+    assert m._blocked("https://www.ft.com/content/abc") is False
+    assert m._blocked("https://news.microsoft.com/story") is False
+    assert m._blocked("https://www.washingtonpost.com/business/") is False
+    assert m._blocked("https://www.netflix.com/title") is False     # not x.com
+
+
+def test_blocked_domains_still_block_the_real_thing():
+    assert m._blocked("https://t.co/abc123") is True
+    assert m._blocked("https://x.com/someone/status/1") is True
+    assert m._blocked("https://mobile.twitter.com/someone") is True  # subdomain
+    assert m._blocked("https://www.fool.com/investing/x") is True
+    assert m._blocked("https://finance.sina.com.cn/x") is True
+    assert m._blocked("https://www.msn.com/en-us/money/x") is True
+    assert m._blocked("https://www.zacks.com/stock/news/1") is True  # name substring
+
+
+# ---------------------------------------------------------------------------
+# Region classification: whole words, not substrings
+# ---------------------------------------------------------------------------
+def test_classify_uses_whole_words_not_substrings():
+    c = m.classify_region
+    assert c("Thames Water reports rise in serious pollution") == "Other"  # 'us ' in 'serious '
+    assert c("Shares down as slowdown fears grow") == "Other"              # 'dow' in 'down'
+    assert c("Ukraine insists on right to strike back") == "Other"         # 'uk' in 'ukraine'
+    assert c("Goldman Sachs profit jumps") == "United States"              # 'gold' in 'goldman'
+    assert c("Markets in turmoil as yields spike") == "Other"              # 'oil' in 'turmoil'
+    assert c("Von der Leyen builds spy watchtower") == "Other"             # 'yen' in 'leyen'
+    assert c("Nokia wins 5G contract") == "Other"                          # 'kia' in 'nokia'
+
+
+def test_classify_us_is_case_sensitive():
+    assert m.classify_region("US stocks slip") == "United States"
+    assert m.classify_region("U.S. stocks slip") == "United States"
+    assert m.classify_region("Tell us what you think of the Budget") == "Other"
+
+
+def test_company_names_must_be_capitalised():
+    assert m.classify_region("Target cuts forecast as shoppers pull back") == "United States"
+    assert m.classify_region("Bank misses its profit target") == "Other"
+
+
+# ---------------------------------------------------------------------------
+# Feed configuration invariants
+# ---------------------------------------------------------------------------
+def test_every_news_feed_has_a_home_region():
+    assert set(m.FEED_REGION) == set(m.NEWS_FEEDS)
+
+
+def test_whole_site_feed_needs_a_market_keyword():
+    # Euractiv/Rapporteur's feed is the whole site (politics, health...), so it
+    # must not ride the "trusted business desk" exemption.
+    assert "https://www.euractiv.com/feed/" in m.NEWS_FEEDS
+    assert "https://www.euractiv.com/feed/" not in m.TRUSTED_FEEDS
+    assert "https://rss.dw.com/rdf/rss-en-bus" in m.TRUSTED_FEEDS
+
+
+def test_sent_memory_outlasts_every_admitted_headline():
+    # Otherwise a story still in its feed is forgotten, then sent a second time.
+    assert m.SENT_WINDOW_HOURS > max(m.NEWS_MAX_AGE_HOURS, m.CRYPTO_MAX_AGE_HOURS,
+                                     m.WATCH_MAX_AGE_HOURS)
+
+
+# ---------------------------------------------------------------------------
+# Encryption watch
+# ---------------------------------------------------------------------------
+def test_watch_relevance_gate():
+    for t in ["NSA Advises Immediate Transition to Post-Quantum Cryptography to Protect National Security Systems",
+              "Joint Statement on Recent Advances in Cryptographic and Cybersecurity Capabilities",
+              "What to Make of the NSA Advisory",
+              "UK cyber agency confirms new encryption threat, separate from Anthropic research",
+              "Researchers publish attack on P-256"]:
+        assert m._watch_relevant(t), t
+    for t in ["pCloud confirms hackers accessed encrypted password vaults",
+              "UK Forced to Admit it Served Apple with a Secret Decryption Order",
+              "Location Detection Using Quantum Mechanics",
+              "RSA Conference names new keynote speakers",
+              "CISA Announces Enhanced Reporting Form for Cyber Incidents"]:
+        assert not m._watch_relevant(t), t
+
+
+def test_watch_trigger_agency_naming():
+    assert m._watch_trigger("UK cyber agency confirms new encryption threat, separate from Anthropic research")
+    assert m._watch_trigger("NSA names elliptic curves affected by AI discovery")
+    assert not m._watch_trigger("NSA urges faster move to quantum-resistant encryption")
+    assert not m._watch_trigger("CISA confirms ransomware attack on water utility")  # wrong topic
+
+
+def test_watch_trigger_attack_on_named_primitive():
+    assert m._watch_trigger("Researchers break secp256k1 signatures on a laptop")
+    assert m._watch_trigger("New attack on elliptic curves needs no quantum computer")
+    assert not m._watch_trigger("Anthropic Found a Way to Break Cryptography. Here's Why Nobody's Panicking")
+    assert not m._watch_trigger("Ransomware attack hits RSA Conference vendor")
+
+
+def test_watch_fix_keeps_remedies_drops_price_action():
+    assert m._watch_fix("Bitcoin Researchers Propose Quantum-Resistant Signatures That Preserve Wallet Features")
+    assert m._watch_fix("Zcash moves closer to quantum-safe transactions with new upgrade targeted in weeks")
+    assert not m._watch_fix("Bitcoin Plunges Double Digits as Big Tech Urges Switch to Post-Quantum Cryptography")
+    assert not m._watch_fix("NSA Urges Immediate Switch to Post-Quantum Cryptography After AI Discoveries")
+    assert not m._watch_fix("Sequoia backs new crypto trading tech platform Twilight")
+
+
+_WORDS = ("amber birch cedar delta ember fjord grove harbor island jasper kestrel "
+          "lagoon meadow nectar orchid pebble quarry ridge summit tundra umber "
+          "valley willow yarrow zephyr anchor beacon canyon dune estuary falcon "
+          "glacier heron inlet juniper knoll").split()
+
+
+def _w(title, kind, age, flag=False):
+    return {"title": title, "link": "http://example.test/" + title.replace(" ", "-"),
+            "source": "Src", "kind": kind, "age": age, "flag": flag}
+
+
+def test_rank_watch_orders_flagged_then_official_then_expert_then_fix():
+    items = [_w("Zcash schedules shielded upgrade", "fix", 1),
+             _w("Schneier comments on the advisory", "expert", 2),
+             _w("NCSC statement regarding lattice research", "official", 30),
+             _w("Agency names affected curves", "news", 50, flag=True)]
+    assert [h["kind"] for h in m.rank_watch(items)] == ["news", "official", "expert", "fix"]
+
+
+def test_rank_watch_collapses_near_duplicates():
+    dupes = [_w("NSA urges faster move to quantum-resistant encryption", "expert", 5),
+             _w("NSA urges faster move to quantum-resistant encryption today", "expert", 6)]
+    out = m.rank_watch(dupes)
+    assert len(out) == 1 and out[0]["age"] == 5      # the fresher copy survives
+
+
+def test_rank_watch_caps_unflagged_but_never_flagged():
+    many = [_w(" ".join(_WORDS[3 * i:3 * i + 3]), "expert", i) for i in range(12)]
+    assert len(m.rank_watch(many)) == m.WATCH_CAPS["expert"]
+    flagged = [dict(h, flag=True) for h in many]
+    assert len(m.rank_watch(flagged)) == len(flagged)
+
+
+def _watch_data(watch):
+    data = _sample_data()
+    data["news"], data["crypto"], data["watch"] = [], [], watch
+    return data
+
+
+def test_watch_leads_the_email_when_flagged_and_is_escaped():
+    data = _watch_data([_w("Agency names affected curves <b>now</b>", "news", 3, flag=True)])
+    html = m.build_html(data, "Test day", "us")
+    text = m.build_text(data, "Test day", "europe")
+    assert "&lt;b&gt;now&lt;/b&gt;" in html                       # title is escaped
+    assert html.index("Encryption Watch") < html.index("Market News")
+    assert text.index("ENCRYPTION WATCH") < text.index("MARKET NEWS")
+    assert "!!" in text
+
+
+def test_watch_sits_below_crypto_when_quiet_and_says_nothing_new():
+    data = _watch_data([])
+    html = m.build_html(data, "Test day", "us")
+    text = m.build_text(data, "Test day", "us")
+    assert "Nothing new" in html and "Nothing new" in text
+    assert html.index("Institutional Flows") < html.index("Encryption Watch")
+    assert text.index("CRYPTO") < text.index("ENCRYPTION WATCH")
+
+
+def test_no_watch_key_means_no_watch_section():
+    data = _sample_data()
+    data["news"], data["crypto"] = [], []
+    assert "Encryption Watch" not in m.build_html(data, "Test day", "us")
+    assert "ENCRYPTION WATCH" not in m.build_text(data, "Test day", "us")
