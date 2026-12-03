@@ -78,6 +78,7 @@ python market_recap.py --session europe --dry-run # preview the UK/Europe recap
 python market_recap.py --save out.html            # also save the HTML body
 python market_recap.py                            # fetch + SEND the US recap
 python market_recap.py --session europe           # fetch + SEND the UK/Europe recap
+python market_recap.py --due                      # which session(s) are due now? (no network)
 ```
 
 ---
@@ -103,10 +104,30 @@ A ready workflow is included at `.github/workflows/recap.yml`. Push this folder 
 a GitHub repo, then add three **repository secrets** (Settings → Secrets and
 variables → Actions): `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD`, `RECIPIENTS`.
 
-It runs two scheduled jobs automatically:
+It sends two recaps each weekday:
 
-- `23:30 UTC` Mon–Fri → the **US** recap (7:30am GMT+8, Tue–Sat).
-- `17:00 UTC` Mon–Fri → the **UK/Europe** recap (1:00am GMT+8 next day).
+- after `23:30 UTC` Mon–Fri → the **US** recap (7:30am GMT+8, Tue–Sat).
+- after `17:00 UTC` Mon–Fri → the **UK/Europe** recap (1:00am GMT+8 next day).
+
+**It polls instead of scheduling those two times directly.** GitHub's `schedule`
+trigger is best-effort, and since late August 2026 it has been starting runs
+hours late (this repo saw 5–21 hours) and dropping some. So the workflow runs
+every 30 minutes (`7,37 * * * *`, plus one poll at each slot time), and each run asks the script which recap is
+due *right now* (`python market_recap.py --due`). The first poll to arrive after
+a slot sends that recap, once — the slot is recorded in `.last_sent.json` — and
+every other poll exits in a few seconds without installing anything.
+
+- A recap is still sent if the poll is late, up to `MAX_LATE_HOURS` (Europe 6h,
+  US 10h); past that it is skipped rather than sent stale.
+- A slot whose send keeps failing is retried on the next poll, then given up
+  (`MAX_ATTEMPTS_PER_SLOT`), so a bad day produces two alerts, not twenty.
+- Change the times in `SESSION_SLOTS_UTC` (UTC) in `market_recap.py`; the cron
+  line does not need to change.
+- Polling cannot beat GitHub entirely: if GitHub starts *no* run for an hour,
+  the recap is an hour late. For exact timing, trigger the workflow from outside
+  (`workflow_dispatch` with `session=us|europe`, e.g. `gh workflow run recap.yml
+  -f session=us` from any real scheduler); a manual run marks its slot as sent,
+  so the polls will not repeat it.
 
 A keepalive step makes a tiny commit if the repo goes ~45 days without activity,
 which stops GitHub from auto-disabling scheduled workflows after 60 days idle.
@@ -138,9 +159,9 @@ $$\Delta_{\text{bps}} = \left(y_{\text{close}} - y_{\text{prev}}\right) \times 1
   explicitly (`"pound", "pounds"`).
 - Encryption Watch: feeds are in `WATCH_OFFICIAL_FEEDS` / `WATCH_EXPERT_FEEDS`,
   the gates in the `WATCH_*` term lists, the per-kind caps in `WATCH_CAPS`.
-  Switch the whole section off with `ENCRYPTION_WATCH=0` as an environment
-  variable (for the scheduled runs, add it to the `env:` block of the send
-  step in `.github/workflows/recap.yml`).
+  Switch the whole section off with `ENCRYPTION_WATCH=0` — as an environment
+  variable locally, or as a repository **variable** (Settings → Secrets and
+  variables → Actions → Variables) for the scheduled runs.
 - Tune the ranking: `HIGH_IMPACT_TERMS`, `MED_IMPACT_TERMS`, and `BIGCAP_TERMS`
   feed `score_headline()`; `_near_dupe()` controls how aggressively duplicate
   stories are merged.
@@ -150,7 +171,8 @@ $$\Delta_{\text{bps}} = \left(y_{\text{close}} - y_{\text{prev}}\right) \times 1
 
 Pure logic (region classification, the news admit/reject gate, the source
 blocklist, importance scoring, near-duplicate detection, the encryption-watch
-gates and ranking, movers/formatting) is covered by an offline
+gates and ranking, the which-recap-is-due scheduling, movers/formatting) is
+covered by an offline
 test suite — no network, no email:
 
 ```bash

@@ -412,3 +412,121 @@ def test_no_watch_key_means_no_watch_section():
     data["news"], data["crypto"] = [], []
     assert "Encryption Watch" not in m.build_html(data, "Test day", "us")
     assert "ENCRYPTION WATCH" not in m.build_text(data, "Test day", "us")
+
+
+# ---------------------------------------------------------------------------
+# Scheduling: which recap is due now (the workflow polls and asks this)
+# ---------------------------------------------------------------------------
+import datetime as _dt
+
+_UTC = _dt.timezone.utc
+
+
+def _t(iso):
+    """'2026-12-03T17:05' -> aware UTC datetime (2026-12-03 is a Thursday)."""
+    return _dt.datetime.fromisoformat(iso).replace(tzinfo=_UTC)
+
+
+def _state(sent=None, attempts=None):
+    return {"sent": {k: _t(v) for k, v in (sent or {}).items()},
+            "attempts": {k: (_t(s), n) for k, (s, n) in (attempts or {}).items()}}
+
+
+def test_latest_slot_same_day_and_previous_day():
+    assert m.latest_slot("europe", _t("2026-12-03T17:05")) == _t("2026-12-03T17:00")
+    assert m.latest_slot("europe", _t("2026-12-03T16:59")) == _t("2026-12-02T17:00")
+    assert m.latest_slot("us", _t("2026-12-03T23:30")) == _t("2026-12-03T23:30")
+
+
+def test_latest_slot_skips_weekends():
+    # Saturday morning UTC still belongs to Friday's slots...
+    assert m.latest_slot("us", _t("2026-12-05T03:00")) == _t("2026-12-04T23:30")
+    # ...and so does all of Sunday and Monday before 17:00 / 23:30.
+    assert m.latest_slot("europe", _t("2026-12-06T20:00")) == _t("2026-12-04T17:00")
+    assert m.latest_slot("us", _t("2026-12-07T10:00")) == _t("2026-12-04T23:30")
+
+
+def test_due_when_slot_passed_and_not_sent():
+    st = _state(sent={"europe": "2026-12-02T17:00", "us": "2026-12-02T23:30"})
+    assert m.due_sessions(_t("2026-12-03T17:05"), st) == ["europe"]
+    assert m.due_sessions(_t("2026-12-03T16:55"), st) == []          # not yet
+
+
+def test_not_due_twice_for_the_same_slot():
+    st = _state(sent={"europe": "2026-12-03T17:00", "us": "2026-12-02T23:30"})
+    assert m.due_sessions(_t("2026-12-03T17:35"), st) == []
+
+
+def test_a_late_poll_still_sends_within_the_limit():
+    # GitHub starts the poll 5h late: the Europe recap is still worth sending.
+    st = _state(sent={"europe": "2026-12-02T17:00", "us": "2026-12-02T23:30"})
+    assert m.due_sessions(_t("2026-12-03T22:00"), st) == ["europe"]
+
+
+def test_too_late_is_skipped_not_sent_stale():
+    st = _state(sent={"europe": "2026-12-02T17:00", "us": "2026-12-02T23:30"})
+    # 23:40: Europe is 6h40 late (limit 6h) -> dropped; the US one is due.
+    assert m.due_sessions(_t("2026-12-03T23:40"), st) == ["us"]
+    # Friday 10:00: Thursday's US recap is 10.5h late (limit 10h) -> dropped.
+    assert m.due_sessions(_t("2026-12-04T10:00"), st) == []
+
+
+def test_both_due_come_back_oldest_slot_first():
+    st = _state(sent={"europe": "2026-12-02T17:00", "us": "2026-12-01T23:30"})
+    # Thursday 17:10: Thursday's Europe slot (17:00) is due; Wednesday's US slot
+    # (23:30) is 17.7h old -> dropped.
+    assert m.due_sessions(_t("2026-12-03T17:10"), st) == ["europe"]
+    # A US slot only 1h old plus a 5.9h-old Europe slot: both, Europe first.
+    st = _state(sent={"europe": "2026-12-02T17:00", "us": "2026-12-02T23:30"})
+    m_late = dict(m.MAX_LATE_HOURS)
+    try:
+        m.MAX_LATE_HOURS["europe"] = 8
+        assert m.due_sessions(_t("2026-12-04T00:30"), st) == ["europe", "us"]
+    finally:
+        m.MAX_LATE_HOURS.update(m_late)
+
+
+def test_first_deploy_only_fires_a_fresh_slot():
+    empty = _state()
+    assert m.due_sessions(_t("2026-12-03T23:45"), empty) == ["us"]   # 15 min old
+    assert m.due_sessions(_t("2026-12-04T03:00"), empty) == []       # 3.5h old
+
+
+def test_a_slot_that_keeps_failing_is_given_up():
+    sent = {"europe": "2026-12-02T17:00", "us": "2026-12-02T23:30"}
+    still = _state(sent=sent, attempts={"us": ("2026-12-03T23:30", m.MAX_ATTEMPTS_PER_SLOT - 1)})
+    spent = _state(sent=sent, attempts={"us": ("2026-12-03T23:30", m.MAX_ATTEMPTS_PER_SLOT)})
+    assert m.due_sessions(_t("2026-12-04T00:10"), still) == ["us"]
+    assert m.due_sessions(_t("2026-12-04T00:10"), spent) == []
+    # attempts against YESTERDAY's slot do not count against today's
+    old = _state(sent=sent, attempts={"us": ("2026-12-02T23:30", 99)})
+    assert m.due_sessions(_t("2026-12-04T00:10"), old) == ["us"]
+
+
+def test_last_sent_roundtrip_attempts_then_sent(tmp_path, monkeypatch):
+    monkeypatch.setattr(m, "LAST_SENT_PATH", str(tmp_path / "last.json"))
+    assert m.load_last_sent() == {"sent": {}, "attempts": {}}        # no file yet
+    now = _t("2026-12-03T23:41")
+    m.note_attempt("us", now)
+    m.note_attempt("us", now)
+    assert m.load_last_sent()["attempts"]["us"] == (_t("2026-12-03T23:30"), 2)
+    m.mark_sent("us", now)
+    st = m.load_last_sent()
+    assert st["sent"]["us"] == _t("2026-12-03T23:30") and "us" not in st["attempts"]
+    assert m.due_sessions(_t("2026-12-04T00:07"), st) == []          # next poll: nothing
+
+
+def test_corrupt_last_sent_file_is_treated_as_no_history(tmp_path, monkeypatch):
+    p = tmp_path / "last.json"
+    p.write_text("{not json")
+    monkeypatch.setattr(m, "LAST_SENT_PATH", str(p))
+    assert m.load_last_sent() == {"sent": {}, "attempts": {}}
+
+
+def test_last_sent_without_timezone_is_read_as_utc(tmp_path, monkeypatch):
+    p = tmp_path / "last.json"
+    p.write_text('{"sent": {"us": "2026-12-03T23:30:00"}, "attempts": {}}')
+    monkeypatch.setattr(m, "LAST_SENT_PATH", str(p))
+    st = m.load_last_sent()
+    assert st["sent"]["us"] == _t("2026-12-03T23:30")
+    assert m.due_sessions(_t("2026-12-04T00:07"), st) == []          # compares cleanly

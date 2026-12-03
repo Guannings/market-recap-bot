@@ -13,9 +13,10 @@ on:
       - "tests/**"
       - ".github/workflows/**"
 
+# Read-only by default: the validate job runs code from the PR, so it gets no
+# write access. Only the auto-merge job below asks for more.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   validate:
@@ -30,6 +31,8 @@ jobs:
         run: python -c "import ast; ast.parse(open('market_recap.py').read())"
       - name: Unit tests (offline — logic only, no network)
         run: pytest -q
+      - name: Smoke test — what is due (no network, no email)
+        run: python market_recap.py --due
       - name: Smoke test — US session (no email sent)
         run: python market_recap.py --dry-run
       - name: Smoke test — Europe session (no email sent)
@@ -37,12 +40,22 @@ jobs:
 
   # If the PR is from the Copilot agent and validation passed, merge it
   # automatically — fully hands-off.
+  #
+  # "From the Copilot agent" is checked four ways, all of which must hold. The
+  # old test was only "the author's name contains 'copilot'", which any account
+  # named e.g. `copilot-fan` would pass.
+  #   1. the author is exactly `Copilot` (the coding agent's account) ...
+  #   2. ... and that account is a Bot, not a person;
+  #   3. the branch lives in THIS repository, not a fork;
+  #   4. the branch is one of the agent's own `copilot/...` branches.
   automerge-copilot:
     needs: validate
     runs-on: ubuntu-latest
     if: >-
-      ${{ contains(github.event.pull_request.user.login, 'copilot') ||
-          contains(github.event.pull_request.user.login, 'Copilot') }}
+      ${{ github.event.pull_request.user.login == 'Copilot' &&
+          github.event.pull_request.user.type == 'Bot' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          startsWith(github.event.pull_request.head.ref, 'copilot/') }}
     permissions:
       contents: write
       pull-requests: write
@@ -52,8 +65,8 @@ jobs:
         # read-only default token, which can't perform the merge.
         env:
           GH_TOKEN: ${{ secrets.AUTOFIX_PAT || secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
         run: |
-          PR=${{ github.event.pull_request.number }}
-          REPO=${{ github.repository }}
           gh pr ready "$PR" --repo "$REPO" || true   # un-draft if still a draft
           gh pr merge "$PR" --squash --repo "$REPO"

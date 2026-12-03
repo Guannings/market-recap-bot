@@ -15,6 +15,7 @@ Usage:
     python market_recap.py            # fetch + send email
     python market_recap.py --dry-run  # fetch + print, do NOT send
     python market_recap.py --save out.html   # also save the HTML body
+    python market_recap.py --due      # print which session(s) are due now
 
 Configuration is read from environment variables (see .env.example):
     GMAIL_ADDRESS         your gmail, e.g. you@gmail.com   (the sender)
@@ -839,6 +840,120 @@ def drop_seen(items, sent):
     return [h for h in items if _key(h) not in sent]
 
 
+# ----------------------------------------------------------------------------
+# Scheduling: which recap is due NOW.
+#
+# GitHub's `schedule` trigger is best-effort, and since late August 2026 it has
+# been starting runs hours late (this repo: 5-21h) and dropping some. So the
+# workflow no longer trusts WHEN it was started. It polls every 30 minutes and
+# asks this script which recap is due at that moment; whichever poll arrives
+# first after a slot sends that slot's recap, exactly once.
+#
+# Slots are UTC and belong to the weekday they fall on (Mon-Fri).
+# ----------------------------------------------------------------------------
+SESSION_SLOTS_UTC = {"europe": (17, 0), "us": (23, 30)}
+# Past this many hours a recap is not worth sending: Europe's is overtaken by
+# the US one 6.5h later, and a US recap that late is yesterday's news.
+MAX_LATE_HOURS = {"europe": 6, "us": 10}
+# With no record of any earlier send (first deploy), only a slot this fresh
+# counts, so switching the scheduler on mid-day does not fire an old recap.
+BOOTSTRAP_LATE_HOURS = 2
+# A slot that keeps failing is abandoned after this many script attempts (the
+# workflow tries 3 times per run, so 6 = two runs), instead of re-failing and
+# re-alerting on every poll until the slot expires.
+MAX_ATTEMPTS_PER_SLOT = 6
+LAST_SENT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".last_sent.json")
+
+
+def _utcnow():
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def latest_slot(session, now):
+    """The most recent scheduled slot for `session` at or before `now`
+    (timezone-aware UTC). Weekend days have no slots."""
+    hh, mm = SESSION_SLOTS_UTC[session]
+    for back in range(8):
+        d = (now - dt.timedelta(days=back)).date()
+        slot = dt.datetime(d.year, d.month, d.day, hh, mm, tzinfo=dt.timezone.utc)
+        if slot <= now and slot.weekday() < 5:
+            return slot
+    raise ValueError("no slot in the last week")  # unreachable: 5 weekdays in 8 days
+
+
+def load_last_sent():
+    """{'sent': {session: slot datetime}, 'attempts': {session: (slot, n)}}.
+    A missing or unreadable file is the same as no history."""
+    import json
+
+    def when(iso):                       # always timezone-aware UTC
+        t = dt.datetime.fromisoformat(iso)
+        return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+
+    state = {"sent": {}, "attempts": {}}
+    try:
+        with open(LAST_SENT_PATH) as f:
+            raw = json.load(f)
+        for s, iso in (raw.get("sent") or {}).items():
+            state["sent"][s] = when(iso)
+        for s, a in (raw.get("attempts") or {}).items():
+            state["attempts"][s] = (when(a["slot"]), int(a["n"]))
+    except Exception:
+        return {"sent": {}, "attempts": {}}
+    return state
+
+
+def save_last_sent(state):
+    import json
+    raw = {"sent": {s: t.isoformat() for s, t in sorted(state["sent"].items())},
+           "attempts": {s: {"slot": t.isoformat(), "n": n}
+                        for s, (t, n) in sorted(state["attempts"].items())}}
+    try:
+        with open(LAST_SENT_PATH, "w") as f:
+            json.dump(raw, f, indent=1)
+            f.write("\n")
+    except Exception as e:  # noqa: BLE001
+        print(f"  ! could not save last-sent state: {e}", file=sys.stderr)
+
+
+def due_sessions(now, state):
+    """Sessions to send right now, oldest slot first: the latest slot has
+    passed, was not sent, is not too old, and has not used up its attempts."""
+    due = []
+    for session in SESSION_SLOTS_UTC:
+        slot = latest_slot(session, now)
+        late_h = (now - slot).total_seconds() / 3600.0
+        prev = state["sent"].get(session)
+        if prev is not None and prev >= slot:
+            continue                                  # already sent
+        limit = BOOTSTRAP_LATE_HOURS if prev is None else MAX_LATE_HOURS[session]
+        if late_h > limit:
+            continue                                  # too old to be worth sending
+        a_slot, a_n = state["attempts"].get(session, (None, 0))
+        if a_slot == slot and a_n >= MAX_ATTEMPTS_PER_SLOT:
+            continue                                  # kept failing: give this slot up
+        due.append((slot, session))
+    return [s for _, s in sorted(due)]
+
+
+def note_attempt(session, now):
+    """Count one real (non-dry-run) attempt against the session's current slot."""
+    state = load_last_sent()
+    slot = latest_slot(session, now)
+    a_slot, a_n = state["attempts"].get(session, (None, 0))
+    state["attempts"][session] = (slot, a_n + 1 if a_slot == slot else 1)
+    save_last_sent(state)
+
+
+def mark_sent(session, now):
+    """Record that the session's current slot went out, so no later poll (or a
+    late-arriving one) sends it again."""
+    state = load_last_sent()
+    state["sent"][session] = latest_slot(session, now)
+    state["attempts"].pop(session, None)
+    save_last_sent(state)
+
+
 def fetch_crypto_flows(limit=8, max_age_hours=CRYPTO_MAX_AGE_HOURS):
     """Headlines about what institutions are doing in crypto: ETF in/outflows,
     treasury/corporate BTC buys, fund allocations — NOT price action."""
@@ -1415,7 +1530,22 @@ def main():
     ap.add_argument("--session", choices=["us", "europe"], default="us",
                     help="us = full recap after the US close (default); "
                          "europe = UK/Europe-led recap after the European close")
+    ap.add_argument("--due", action="store_true",
+                    help="print the sessions that are due right now (space-"
+                         "separated, possibly empty) and exit; no network, no email")
     args = ap.parse_args()
+
+    started = _utcnow()
+    if args.due:
+        # Used by the workflow's polling runs: stdlib only, so it can run
+        # before any dependency is installed.
+        print(" ".join(due_sessions(started, load_last_sent())))
+        return
+
+    # Count this attempt against the slot before anything can fail, so a slot
+    # that keeps failing is eventually given up (see MAX_ATTEMPTS_PER_SLOT).
+    if not args.dry_run:
+        note_attempt(args.session, started)
 
     # feedparser fetches with no timeout of its own, so one hung feed could eat
     # the whole 10-minute job. Cap every plain socket read instead.
@@ -1510,6 +1640,7 @@ def main():
     for h in data["news"] + data["crypto"] + (data.get("watch") or []):
         sent[_key(h)] = now
     save_sent(sent)
+    mark_sent(args.session, started)   # this slot is done: later polls skip it
 
 
 if __name__ == "__main__":

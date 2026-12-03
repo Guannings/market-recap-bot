@@ -2,12 +2,24 @@ name: Market Recap Email
 
 on:
   schedule:
-    # GitHub Actions cron is UTC.
-    # 23:30 UTC Mon–Fri  => 7:30am GMT+8 Tue–Sat : full recap after the US close.
-    - cron: "30 23 * * 1-5"
-    # 17:00 UTC Mon–Fri  => 1:00am GMT+8 next day : UK/Europe recap after Europe close.
+    # GitHub Actions cron is UTC — and best-effort. Since late August 2026 GitHub
+    # has been starting scheduled runs hours late (this repo: 5–21h) and dropping
+    # some, so a cron line no longer means "run at this time".
+    #
+    # This workflow therefore POLLS. Every run asks the script which recap is due
+    # right now (SESSION_SLOTS_UTC in market_recap.py):
+    #   Europe/UK after 17:00 UTC Mon–Fri  => 1:00am GMT+8 next day
+    #   US        after 23:30 UTC Mon–Fri  => 7:30am GMT+8 Tue–Sat
+    # The first poll to arrive after a slot sends it, once; every other poll ends
+    # in a few seconds. Minutes 7 and 37 because the top of the hour is GitHub's
+    # busiest moment. Every day of the week, because a poll GitHub starts late
+    # may be the one that lands just after Monday's or Saturday-morning's slot.
+    - cron: "7,37 * * * *"
+    # Two polls at the slot times themselves: if GitHub is on time that day,
+    # the recap goes out on the minute instead of at :07 / :37.
     - cron: "0 17 * * 1-5"
-  workflow_dispatch:   # manual run from the Actions tab; pick which session
+    - cron: "30 23 * * 1-5"
+  workflow_dispatch:   # manual run from the Actions tab; sends that session now
     inputs:
       session:
         description: "Which session to send"
@@ -15,55 +27,87 @@ on:
         options: ["us", "europe"]
         default: "us"
 
-# Lets the keepalive step push a tiny commit (resets the 60-day auto-disable timer).
+# Lets the run commit the de-dup / last-sent state and the keepalive commit.
 permissions:
   contents: write
+
+# One run at a time, so two polls that arrive together can never both send.
+concurrency:
+  group: market-recap
+  cancel-in-progress: false
 
 jobs:
   send-recap:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+
+      # Decide first, with the runner's stock Python (the script's top-level
+      # imports are stdlib only), so a poll with nothing due costs seconds.
+      - name: What is due?
+        id: due
+        env:
+          FORCED: ${{ github.event.inputs.session }}
+        run: |
+          if [ -n "$FORCED" ]; then
+            SESSIONS="$FORCED"
+          else
+            SESSIONS="$(python3 market_recap.py --due)"
+          fi
+          echo "Due now: ${SESSIONS:-nothing}"
+          echo "sessions=$SESSIONS" >> "$GITHUB_OUTPUT"
+
       - uses: actions/setup-python@v5
+        if: steps.due.outputs.sessions != ''
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
+        if: steps.due.outputs.sessions != ''
+
       - name: Send recap (with retries)
+        if: steps.due.outputs.sessions != ''
         env:
           GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           RECIPIENTS: ${{ secrets.RECIPIENTS }}
+          # Optional repository VARIABLE (not a secret): set it to 0 to drop the
+          # Encryption Watch section. Unset or anything else leaves it on.
+          ENCRYPTION_WATCH: ${{ vars.ENCRYPTION_WATCH }}
+          SESSIONS: ${{ steps.due.outputs.sessions }}
         run: |
-          SESSION="${{ github.event.inputs.session }}"
-          if [ -z "$SESSION" ]; then
-            if [ "${{ github.event.schedule }}" = "0 17 * * 1-5" ]; then
-              SESSION="europe"
-            else
-              SESSION="us"
+          for SESSION in $SESSIONS; do
+            echo "Running session: $SESSION"
+            n=0
+            ok=0
+            until [ $n -ge 3 ]; do
+              if python market_recap.py --session "$SESSION"; then
+                ok=1
+                break
+              fi
+              n=$((n+1))
+              echo "Attempt $n failed; retrying in 60s..."
+              sleep 60
+            done
+            if [ $ok -ne 1 ]; then
+              echo "All attempts failed for $SESSION."
+              exit 1
             fi
-          fi
-          echo "Running session: $SESSION"
-          n=0
-          until [ $n -ge 3 ]; do
-            python market_recap.py --session "$SESSION" && exit 0
-            n=$((n+1))
-            echo "Attempt $n failed; retrying in 60s..."
-            sleep 60
           done
-          echo "All attempts failed."
-          exit 1
 
-      # Persist the de-dup memory so the next recap skips stories already sent.
-      - name: Persist sent-news state
-        if: success()
+      # Persist the de-dup memory (so the next recap skips stories already sent)
+      # and the last-sent record (so no later poll sends this slot again). Runs
+      # after a failure too: a recap that DID go out must still be recorded, and
+      # so must the failed attempts, or every poll would retry and re-alert.
+      - name: Persist state
+        if: ${{ !cancelled() && steps.due.outputs.sessions != '' }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if ! git diff --quiet -- .sent_news.json; then
-            git add .sent_news.json
+          git add .sent_news.json .last_sent.json
+          if ! git diff --cached --quiet; then
             git commit -m "state: update sent-news de-dup [skip ci]"
-            git push
+            git push || { git pull --rebase && git push; }
           else
             echo "No state change to commit."
           fi
@@ -77,14 +121,15 @@ jobs:
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           RECIPIENTS: ${{ secrets.RECIPIENTS }}
         run: |
-          python - <<'PY'
+          python3 - <<'PY'
           import os, smtplib
           from email.mime.text import MIMEText
           s = os.environ["GMAIL_ADDRESS"]; pw = os.environ["GMAIL_APP_PASSWORD"]
           to = [x.strip() for x in os.environ.get("RECIPIENTS", s).split(",") if x.strip()]
           run = "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          m = MIMEText("Your market recap workflow failed today after 3 attempts.\n\n"
-                       "It will try again on the next schedule. View the logs:\n" + run)
+          m = MIMEText("Your market recap workflow failed after 3 attempts.\n\n"
+                       "The next poll tries this slot once more, then gives it up. "
+                       "View the logs:\n" + run)
           m["Subject"] = "⚠️ Market Recap FAILED — check the run"
           m["From"] = s; m["To"] = ", ".join(to)
           with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as srv:
@@ -106,7 +151,7 @@ jobs:
             date -u +"%Y-%m-%dT%H:%M:%SZ" > .keepalive
             git add .keepalive
             git commit -m "keepalive: keep scheduled workflow active"
-            git push
+            git push || { git pull --rebase && git push; }
           else
             echo "Last commit was $AGE_DAYS days ago — no keepalive needed yet."
           fi
