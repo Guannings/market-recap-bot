@@ -14,6 +14,17 @@ Korea, etc.), followed by the numbers: major indices, **Asia-Pacific**, FX, rate
 and commodities. Promotional listicles, crime/accident stories, and other non-market
 noise are filtered out.
 
+Each email also carries an **Encryption Watch**: a short list answering one
+question — has an agency (NSA, CISA, NIST, UK NCSC) said *which* cryptographic
+algorithms are affected by the AI-driven discoveries, or has anyone published an
+actual attack on the elliptic curves / RSA / lattice schemes in everyday use?
+It reads the agencies' own feeds plus specialist security desks and working
+cryptographers, keeps crypto-desk stories only when they are about the *fix*
+(protocol upgrades, new signature schemes), and drops the price reaction. A
+possible trigger is marked ⚠, moves the section to the top of the email and tags
+the subject line; a quiet day says "Nothing new" in one line. The flag is a
+keyword match, so it nominates candidates — it does not judge them.
+
 **News selection is importance-ranked, not just chronological.** Every admitted
 headline is scored — central-bank decisions, macro data (CPI/jobs/GDP), and
 mega-cap news rank above generic filler — and near-duplicate stories (the same
@@ -117,8 +128,19 @@ $$\Delta_{\text{bps}} = \left(y_{\text{close}} - y_{\text{prev}}\right) \times 1
 - Edit the `US_INDICES`, `EU_INDICES`, `ASIA_INDICES`, `FX`, `RATES`,
   `COMMODITIES` lists in `market_recap.py` to add/remove tickers (Yahoo symbols).
 - Add or remove news feeds in `NEWS_FEEDS`.
-- Extend `BLOCKED_SOURCE_SUBSTRINGS` to block more sources, or `JUNK_PATTERNS` /
-  `NOISE_PATTERNS` to drop more low-value headline templates.
+- Block more sources: put a **domain** in `BLOCKED_DOMAINS` (matched on the
+  hostname boundary, so `t.co` does not also block `decrypt.co` or `ft.com`) and
+  a publisher **name or URL-path fragment** in `BLOCKED_SOURCE_SUBSTRINGS`.
+  Extend `JUNK_PATTERNS` / `NOISE_PATTERNS` to drop more low-value headline
+  templates.
+- Region and company keywords (`GLOBAL_KEYWORDS`, `REGION_KEYWORDS`,
+  `COMPANY_REGION`) match **whole words**, so add plurals and adjectives
+  explicitly (`"pound", "pounds"`).
+- Encryption Watch: feeds are in `WATCH_OFFICIAL_FEEDS` / `WATCH_EXPERT_FEEDS`,
+  the gates in the `WATCH_*` term lists, the per-kind caps in `WATCH_CAPS`.
+  Switch the whole section off with `ENCRYPTION_WATCH=0` as an environment
+  variable (for the scheduled runs, add it to the `env:` block of the send
+  step in `.github/workflows/recap.yml`).
 - Tune the ranking: `HIGH_IMPACT_TERMS`, `MED_IMPACT_TERMS`, and `BIGCAP_TERMS`
   feed `score_headline()`; `_near_dupe()` controls how aggressively duplicate
   stories are merged.
@@ -126,8 +148,9 @@ $$\Delta_{\text{bps}} = \left(y_{\text{close}} - y_{\text{prev}}\right) \times 1
 
 ## Tests
 
-Pure logic (region classification, the news admit/reject gate, importance
-scoring, near-duplicate detection, movers/formatting) is covered by an offline
+Pure logic (region classification, the news admit/reject gate, the source
+blocklist, importance scoring, near-duplicate detection, the encryption-watch
+gates and ranking, movers/formatting) is covered by an offline
 test suite — no network, no email:
 
 ```bash

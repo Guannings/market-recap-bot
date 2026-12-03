@@ -37,21 +37,35 @@ from email.mime.text import MIMEText
 # Source policy: block these substrings in any news link/publisher.
 # (China-based outlets, Musk-firm services, common content farms.)
 # ----------------------------------------------------------------------------
-BLOCKED_SOURCE_SUBSTRINGS = [
-    # Elon's AI + X/Twitter as a SOURCE (news ABOUT Tesla/SpaceX is fine).
-    "x.com", "twitter.com", "t.co", "grok", "xai.com", "x.ai",
+# Domains are matched on a hostname boundary, NOT as raw substrings: "t.co" must
+# block t.co links without also blocking decrypt.co, ft.com or microsoft.com,
+# and "x.com" must not block netflix.com. Subdomains (mobile.x.com) still match.
+BLOCKED_DOMAINS = [
+    # X/Twitter + Elon's AI as a SOURCE (news ABOUT Tesla/SpaceX is fine).
+    "x.com", "twitter.com", "t.co", "xai.com", "x.ai",
     # China-based outlets
-    "xinhua", "globaltimes", "chinadaily", "cgtn", "people.com.cn",
-    "scmp.com", "caixin", "yicai", "sina.com", "163.com", "qq.com",
+    "people.com.cn", "scmp.com", "sina.com", "sina.com.cn", "sina.cn",
+    "163.com", "qq.com",
+    # content farms / low-quality aggregators
+    "msn.com", "fool.com", "u.today", "watcher.guru", "crypto.news",
+]
+
+# Publisher names and URL-path fragments: plain substring match (they are
+# distinctive enough not to collide with other hosts).
+BLOCKED_SOURCE_SUBSTRINGS = [
+    # Elon's AI
+    "grok",
+    # China-based outlets
+    "xinhua", "globaltimes", "chinadaily", "cgtn", "caixin", "yicai",
     # common content farms / low-quality aggregators
-    "msn.com", "benzinga", "zacks", "fool.com", "marketbeat",
+    "benzinga", "zacks", "marketbeat",
     "investorplace", "tipranks", "simplywall", "247wallst", "gurufocus",
     "investorsobserver", "valuewalk", "stocknews", "wallstreetzen",
     "smartkarma", "insidermonkey", "stocktwits", "wallstreetsurvivor",
     # crypto content mills (reputable crypto = The Block, Decrypt, CoinDesk, BTC Mag)
-    "finbold", "cryptopotato", "u.today", "bitcoinist", "newsbtc",
+    "finbold", "cryptopotato", "bitcoinist", "newsbtc",
     "coinspeaker", "ambcrypto", "beincrypto", "cryptoslate", "dailyhodl",
-    "coingape", "watcher.guru", "cryptonews", "crypto.news", "coinpedia",
+    "coingape", "cryptonews", "coinpedia",
     # opinion/commentary columns (not market news reporting)
     "commentisfree", "/opinion/", "/opinion-", "/columnists/",
 ]
@@ -107,7 +121,9 @@ NEWS_FEEDS = [
     "https://www.cnbc.com/id/100003114/device/rss/rss.html",   # CNBC Top News
     "https://www.cnbc.com/id/10000664/device/rss/rss.html",    # CNBC Economy
     "https://www.cnbc.com/id/15839069/device/rss/rss.html",    # CNBC Investing
-    "https://finance.yahoo.com/news/rssindex",                 # Yahoo Finance
+    # (Yahoo Finance's /news/rssindex feed was removed: it now returns 404. Its
+    # per-ticker replacement syndicates Motley Fool / 24/7 Wall St. / Trefis, so
+    # it cannot meet the no-content-farms policy.)
     "https://feeds.bbci.co.uk/news/business/rss.xml",          # BBC Business
     "https://feeds.bbci.co.uk/news/business/economy/rss.xml",  # BBC Economy
     "https://feeds.bbci.co.uk/news/business/companies/rss.xml",# BBC Companies
@@ -117,7 +133,7 @@ NEWS_FEEDS = [
     "https://www.france24.com/en/business/rss",               # France24 Business (France)
     "https://www.cnbc.com/id/19794221/device/rss/rss.html",    # CNBC Europe
     "https://www.theguardian.com/business/eurozone/rss",       # Guardian Eurozone (ECB/euro)
-    "https://www.euractiv.com/feed/",                          # Euractiv (EU policy/economy)
+    "https://www.euractiv.com/feed/",                          # Euractiv, now Rapporteur (EU policy; whole site)
     "https://www.ecb.europa.eu/rss/press.html",                # ECB official press (EU macro)
 ]
 
@@ -128,7 +144,6 @@ FEED_REGION = {
     "https://www.cnbc.com/id/100003114/device/rss/rss.html": "United States",
     "https://www.cnbc.com/id/10000664/device/rss/rss.html": "United States",
     "https://www.cnbc.com/id/15839069/device/rss/rss.html": "United States",
-    "https://finance.yahoo.com/news/rssindex": "United States",
     "https://feeds.bbci.co.uk/news/business/rss.xml": "United Kingdom",
     "https://feeds.bbci.co.uk/news/business/economy/rss.xml": "United Kingdom",
     "https://feeds.bbci.co.uk/news/business/companies/rss.xml": "United Kingdom",
@@ -142,10 +157,19 @@ FEED_REGION = {
     "https://www.ecb.europa.eu/rss/press.html": "Europe",
 }
 
+# Whole-site feeds: politics, health and defence are mixed in with the economy,
+# so their stories must still carry a market keyword like any other feed.
+# (The Euractiv feed now redirects to Rapporteur's all-topic feed; as a trusted
+# desk it let ~80 of 100 items through, most of them EU politics.)
+GENERAL_INTEREST_FEEDS = {
+    "https://www.euractiv.com/feed/",
+}
+
 # EU business desks we trust enough to keep even without an explicit market
 # keyword (they're business sections, so most content is relevant). Crime,
 # lifestyle, promo and crypto are still filtered out.
-TRUSTED_FEEDS = {u for u, r in FEED_REGION.items() if r == "Europe"}
+TRUSTED_FEEDS = ({u for u, r in FEED_REGION.items() if r == "Europe"}
+                 - GENERAL_INTEREST_FEEDS)
 
 # Reputable crypto desks for the institutional-flows section.
 CRYPTO_FEEDS = [
@@ -176,6 +200,110 @@ CRYPTO_EXCLUDE = [
     "indict", "indicted", "settlement", "court", "judge", "hack", "hacked",
     "exploit", "breach", "scam", "ponzi", "probe", "investigation", "sentenced",
 ]
+
+# ----------------------------------------------------------------------------
+# Encryption watch. A short section that answers one question each day: has an
+# agency said WHICH algorithms are affected, or has anyone published an actual
+# attack on the public-key cryptography in everyday use (the elliptic curves
+# behind TLS and Bitcoin/Ethereum signatures, RSA, or the lattice schemes meant
+# to replace them)? Price action and commentary about the scare are left out.
+# Turn it off with ENCRYPTION_WATCH=0 (env / Actions variable) once it is moot.
+# ----------------------------------------------------------------------------
+ENCRYPTION_WATCH = os.environ.get("ENCRYPTION_WATCH", "1").strip() != "0"
+WATCH_MAX_AGE_HOURS = 72
+
+# Primary sources: the agencies whose statements are the thing being waited for.
+WATCH_OFFICIAL_FEEDS = {
+    # ContentType=2 is "Press Releases & Statements" (ContentType=1 is the
+    # stale "News & Highlights" feed, which does not carry advisories).
+    "https://www.nsa.gov/DesktopModules/ArticleCS/RSS.ashx?ContentType=2&Site=1282&max=20": "NSA",
+    "https://www.cisa.gov/news.xml": "CISA",
+    "https://www.nist.gov/news-events/news/rss.xml": "NIST",
+    "https://www.ncsc.gov.uk/api/1/services/v1/all-rss-feed.xml": "NCSC (UK)",
+}
+# Specialist security desks and working cryptographers (reporting/analysis, not
+# market commentary). Same source policy as everywhere else.
+WATCH_EXPERT_FEEDS = {
+    "https://therecord.media/feed": "The Record",
+    "https://arstechnica.com/security/feed/": "Ars Technica",
+    "https://cyberscoop.com/feed/": "CyberScoop",
+    "https://www.nextgov.com/rss/cybersecurity/": "Nextgov/FCW",
+    "https://www.securityweek.com/feed/": "SecurityWeek",
+    "https://www.schneier.com/feed/atom/": "Schneier on Security",
+    "https://words.filippo.io/rss/": "Filippo Valsorda",
+    "https://blog.cryptographyengineering.com/feed/": "Matthew Green",
+    "https://blog.cloudflare.com/rss/": "Cloudflare",
+}
+
+# Unambiguous on their own (substring match, so "cryptograph" covers
+# cryptography / cryptographic / cryptographer).
+WATCH_CORE_SUBSTRINGS = [
+    "post-quantum", "post quantum", "postquantum", "quantum-resistant",
+    "quantum resistant", "quantum-safe", "quantum safe", "quantum-proof",
+    "cryptograph", "cryptanaly",
+]
+WATCH_CORE_WORDS = ["pqc", "cnsa", "nsa advisory"]
+# The public-key primitives in question (whole-word match).
+WATCH_PRIMITIVE_TERMS = [
+    "elliptic curve", "elliptic curves", "elliptic-curve", "ecdsa", "ecdh",
+    "secp256k1", "p-256", "p256", "p-384", "x25519", "curve25519", "ed25519",
+    "rsa", "diffie-hellman", "ml-kem", "ml-dsa", "kyber", "dilithium",
+    "lattice", "lattices", "lattice-based",
+]
+# "encryption" and "quantum" are too broad alone ("encrypted vaults hacked",
+# "quantum sensor"): each needs one of these beside it.
+WATCH_ENCRYPTION_CONTEXT = [
+    "threat", "threats", "warning", "warnings", "warn", "warns", "attack",
+    "attacks", "break", "breaks", "broken", "breaking", "crack", "cracks",
+    "cracked", "weakness", "weaknesses", "flaw", "flaws", "risk", "upgrade",
+    "upgrades", "standard", "standards", "algorithm", "algorithms", "quantum",
+    "nsa", "research", "paper", "breakthrough", "discovery", "discoveries",
+    "findings",
+]
+WATCH_QUANTUM_CONTEXT = [
+    "bitcoin", "btc", "ethereum", "crypto", "encryption", "signature",
+    "signatures", "wallet", "wallets", "keys", "nsa",
+]
+
+# Trigger A: an agency NAMES / confirms something (as opposed to "urges").
+WATCH_AGENCY_TERMS = [
+    "nsa", "national security agency", "cisa", "nist", "ncsc", "gchq",
+    "cyber agency", "cyber agencies", "security agency", "security agencies",
+    "spy agency", "white house", "us government", "u.s. government",
+    "uk government",
+]
+WATCH_NAMING_TERMS = [
+    "names", "named", "naming", "identifies", "identified", "confirms",
+    "confirmed", "discloses", "disclosed", "reveals", "revealed", "details",
+    "detailed", "publishes", "published", "declassifies", "declassified",
+    "specifies", "lists", "deprecates", "deprecated", "withdraws",
+    "withdrawn", "disallows", "retires", "bans",
+]
+# Trigger B: an attack on a named primitive.
+WATCH_ATTACK_TERMS = [
+    "attack", "attacks", "break", "breaks", "broke", "broken", "breaking",
+    "crack", "cracks", "cracked", "cracking", "cryptanalysis", "vulnerable",
+    "vulnerability", "weakness", "weaknesses", "flaw", "flaws", "exploit",
+    "factors", "factored", "defeats", "defeated",
+]
+
+# Crypto desks: keep only stories about the FIX (protocol upgrades, new
+# signature schemes, migration proposals), never the price reaction.
+WATCH_FIX_TERMS = [
+    "signature", "signatures", "upgrade", "upgrades", "soft fork", "hard fork",
+    "fork", "migration", "migrate", "migrates", "proposal", "proposals",
+    "propose", "proposes", "proposed", "bip", "bip-360", "bip-361", "fix",
+    "roadmap",
+]
+WATCH_PRICE_TERMS = [
+    "plunge", "plunges", "plummets", "sinks", "sink", "falls", "fall",
+    "drops", "drop", "crash", "crashes", "tumbles", "slumps", "slides",
+    "dives", "rallies", "rally", "jumps", "jump", "surges", "soars", "price",
+    "prices", "liquidations", "lowest", "stocks", "etf", "etfs",
+]
+# Per-kind caps so a noisy day cannot bury the two or three lines that matter.
+WATCH_CAPS = {"official": 5, "expert": 5, "fix": 3, "news": 3}
+WATCH_KIND_ORDER = ["official", "expert", "fix", "news"]
 
 # A headline is kept only if it mentions one of these (filters out lifestyle/junk).
 MARKET_KEYWORDS = [
@@ -269,9 +397,22 @@ BIGCAP_TERMS = [
 NEWS_MAX_AGE_HOURS = 60
 
 
+def _domain_pattern(domains):
+    """One regex matching any of `domains` on a hostname boundary: the domain
+    may be preceded by start/'/'/'.'/space (so subdomains match) but not by a
+    letter, digit or hyphen, and must not continue into a longer hostname."""
+    alts = "|".join(re.escape(d) for d in sorted(domains, key=len, reverse=True))
+    return re.compile(r"(?<![a-z0-9-])(?:" + alts + r")(?![a-z0-9-])(?!\.[a-z0-9])")
+
+
+_BLOCKED_DOMAIN_RE = _domain_pattern(BLOCKED_DOMAINS)
+
+
 def _blocked(text: str) -> bool:
     t = (text or "").lower()
-    return any(b in t for b in BLOCKED_SOURCE_SUBSTRINGS)
+    if any(b in t for b in BLOCKED_SOURCE_SUBSTRINGS):
+        return True
+    return bool(_BLOCKED_DOMAIN_RE.search(t))
 
 
 # ----------------------------------------------------------------------------
@@ -364,27 +505,46 @@ def bps_change(last, prev):
 # Headlines
 # ----------------------------------------------------------------------------
 # Stories matching these are GLOBAL (cross-border drivers) regardless of nation.
+# All region / company keywords below are matched as WHOLE WORDS (see
+# _word_hit), so list plurals and adjectives explicitly. Substring matching
+# misfiled a lot: "us " hit "serious ", " us" hit " users", "dow" hit "down",
+# "uk" hit "Ukraine", "gold" hit "Goldman", "oil" hit "turmoil", "intel" hit
+# "intelligence", "kia" hit "Nokia".
 GLOBAL_KEYWORDS = [
-    "oil", "crude", "brent", "wti", "opec", "gold", "commodit", "global",
-    "world ", "worldwide", "bitcoin", "crypto", "bond market", "supply chain",
+    "oil", "oilfield", "oilfields", "crude", "brent", "wti", "opec", "gold",
+    "commodity", "commodities", "global", "globally", "worldwide",
+    # "world" alone is too loose ("a disappearing world", "the world's greatest
+    # investor"); only the cross-border phrases count.
+    "world economy", "world trade", "world bank", "world markets",
+    "world stocks", "world shares", "bitcoin", "crypto",
+    "bond market", "bond markets", "supply chain", "supply chains",
 ]
 
 # Per-region keyword sets. A story is filed under a region if it matches that
-# region's words and isn't global / multi-region.
+# region's words and isn't global / multi-region. ("US" itself is matched
+# case-sensitively by _US_RE, so the pronoun "us" does not count.)
 REGION_KEYWORDS = {
-    "United States": ["wall street", "u.s.", "us ", " us", "america", "american",
-                       "fed", "federal reserve", "dow", "nasdaq", "s&p", "treasury",
-                       "washington", "trump", "powell", "white house", "sec "],
-    "United Kingdom": ["uk", "u.k.", "britain", "british", "ftse", "bank of england",
-                        "boe", "sterling", "pound", "brexit", "starmer", "miliband",
-                        "london", "gilt"],
-    "Europe": ["euro", "eurozone", "ecb", "dax", "cac", "stoxx", "germany", "german",
-               "france", "french", "spain", "italy", "italian", "brussels", "bund"],
+    "United States": ["wall street", "america", "american", "americans",
+                       "fed", "federal reserve", "dow", "nasdaq", "s&p",
+                       "treasury", "treasuries", "washington", "new york",
+                       "trump", "powell", "white house", "sec"],
+    "United Kingdom": ["uk", "u.k.", "britain", "british", "briton", "britons",
+                        "ftse", "bank of england",
+                        "boe", "sterling", "pound", "pounds", "brexit", "starmer",
+                        "miliband", "london", "gilt", "gilts"],
+    "Europe": ["eu", "euro", "euros", "europe", "european", "europeans",
+               "eurozone", "ecb", "dax",
+               "cac", "stoxx", "germany", "german", "germans", "france", "french",
+               "spain", "spanish", "italy", "italian", "brussels", "bund", "bunds"],
     "Japan & Korea": ["japan", "japanese", "tokyo", "nikkei", "yen", "boj",
                        "korea", "korean", "south korea", "seoul", "kospi"],
     "Australia": ["australia", "australian", "asx", "sydney"],
-    "Middle East": ["iran", "israel", "saudi", "gulf", "hormuz", "tehran", "opec+"],
+    "Middle East": ["iran", "iranian", "israel", "israeli", "saudi", "gulf",
+                    "hormuz", "tehran", "opec+"],
 }
+
+# "US" / "U.S." / "USA" as written in headlines — uppercase only.
+_US_RE = re.compile(r"(?<![A-Za-z])(?:USA|U\.S\.A\.|U\.S\.|US)(?![A-Za-z])")
 
 REGION_ORDER = ["Global", "United States", "United Kingdom", "Europe",
                 "Japan & Korea", "Middle East", "Australia", "Other"]
@@ -409,20 +569,20 @@ REGION_CAPS = {
 # country. Keep names distinctive to avoid false matches.
 COMPANY_REGION = {
     "United States": ["oracle", "intel", "nvidia", "apple", "microsoft", "amazon",
-                       "spacex", "target ", "zuckerberg", "kalshi",
-                       "google", "alphabet", "meta ", "tesla", "jpmorgan", "goldman",
+                       "spacex", "target", "zuckerberg", "kalshi",
+                       "google", "alphabet", "meta", "tesla", "jpmorgan", "goldman",
                        "morgan stanley", "boeing", "walmart", "exxon", "chevron",
                        "pfizer", "disney", "netflix", "broadcom", "micron",
                        "wells fargo", "bank of america", "citigroup", "kayne anderson",
                        "mach natural", "general motors"],
-    "United Kingdom": ["barclays", "hsbc", "lloyds", "natwest", "bp ", "shell",
+    "United Kingdom": ["barclays", "hsbc", "lloyds", "natwest", "bp", "shell",
                         "glencore", "rolls-royce", "vodafone", "astrazeneca",
                         "unilever", "tesco", "easyjet", "rio tinto", "diageo"],
-    "Europe": ["asml", "sap ", "siemens", "volkswagen", "bmw", "mercedes", "lvmh",
+    "Europe": ["asml", "sap", "siemens", "volkswagen", "bmw", "mercedes", "lvmh",
                "hermes", "ferrari", "totalenergies", "nestle", "novartis", "prosus",
                "airbus", "stellantis", "adidas", "santander"],
     "Japan & Korea": ["sony", "toyota", "honda", "nintendo", "softbank", "nissan",
-                       "panasonic", "samsung", "hyundai", "kia", "sk hynix", "lg "],
+                       "panasonic", "samsung", "hyundai", "kia", "sk hynix", "lg"],
     "Australia": ["bhp", "fortescue", "qantas", "commonwealth bank", "woolworths",
                   "westpac"],
     "Middle East": ["aramco"],
@@ -437,10 +597,11 @@ PRIMARY_REGIONS = {"United States", "United Kingdom", "Europe",
 
 def classify_region(title: str) -> str:
     t = title.lower()
-    if any(g in t for g in GLOBAL_KEYWORDS):
+    if _word_hit(t, GLOBAL_KEYWORDS):
         return "Global"
     matched = [region for region, kws in REGION_KEYWORDS.items()
-               if any(k in t for k in kws)]
+               if _word_hit(t, kws)
+               or (region == "United States" and _US_RE.search(title))]
     primary = [r for r in matched if r in PRIMARY_REGIONS]
     if len(primary) == 1:         # one real market (+ maybe Middle East context)
         return primary[0]
@@ -450,9 +611,21 @@ def classify_region(title: str) -> str:
         return matched[0]
     # No country named: fall back to the home region of any company mentioned.
     for region, firms in COMPANY_REGION.items():
-        if any(f in t for f in firms):
+        if _name_hit(title, firms):
             return region
     return "Other"
+
+
+def _name_hit(title: str, names) -> bool:
+    """True if a company name appears as a whole word AND is capitalised in the
+    original headline — so 'Target', 'Apple' and 'Shell' match the firms while
+    'inflation target' and 'shell company' do not."""
+    for kw in names:
+        pat = r"(?<![a-z0-9])" + re.escape(kw.strip()) + r"(?![a-z0-9])"
+        for hit in re.finditer(pat, title, re.IGNORECASE):
+            if hit.group(0) != hit.group(0).lower():
+                return True
+    return False
 
 
 def region_of(h):
@@ -562,15 +735,27 @@ def _entry_age_hours(entry):
     return (_time.time() - calendar.timegm(tm)) / 3600.0
 
 
+_FEED_CACHE = {}
+
+
+def _parse_feed(url):
+    """feedparser.parse with a per-run memo: the encryption watch re-reads the
+    news and crypto feeds, and each should be downloaded only once per run."""
+    if url not in _FEED_CACHE:
+        import feedparser
+        _FEED_CACHE[url] = feedparser.parse(url)
+    return _FEED_CACHE[url]
+
+
 def fetch_headlines(limit=8):
     out = []
     try:
-        import feedparser
+        import feedparser  # noqa: F401  (availability check; _parse_feed uses it)
     except Exception:
         return out
     for url in NEWS_FEEDS:
         try:
-            feed = feedparser.parse(url)
+            feed = _parse_feed(url)
             feed_src = feed.feed.get("title", "")
             for entry in feed.entries:
                 link = getattr(entry, "link", "")
@@ -613,7 +798,12 @@ def fetch_headlines(limit=8):
 # committed JSON file; the workflow commits it after each send.
 # ----------------------------------------------------------------------------
 STATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".sent_news.json")
-SENT_WINDOW_HOURS = 36
+# How long a sent headline is remembered. This MUST be longer than the oldest
+# headline any section admits (NEWS_MAX_AGE_HOURS, CRYPTO_MAX_AGE_HOURS,
+# WATCH_MAX_AGE_HOURS): at the old value of 36h a story that stayed in its feed
+# was forgotten while still young enough to be admitted, and was sent twice.
+SENT_WINDOW_HOURS = 7 * 24
+CRYPTO_MAX_AGE_HOURS = 72
 
 
 def _key(h):
@@ -649,17 +839,17 @@ def drop_seen(items, sent):
     return [h for h in items if _key(h) not in sent]
 
 
-def fetch_crypto_flows(limit=8, max_age_hours=72):
+def fetch_crypto_flows(limit=8, max_age_hours=CRYPTO_MAX_AGE_HOURS):
     """Headlines about what institutions are doing in crypto: ETF in/outflows,
     treasury/corporate BTC buys, fund allocations — NOT price action."""
     out = []
     try:
-        import feedparser
+        import feedparser  # noqa: F401  (availability check; _parse_feed uses it)
     except Exception:
         return out
     for url in CRYPTO_FEEDS:
         try:
-            feed = feedparser.parse(url)
+            feed = _parse_feed(url)
             feed_src = feed.feed.get("title", "")
             for entry in feed.entries:
                 link = getattr(entry, "link", "")
@@ -689,6 +879,123 @@ def fetch_crypto_flows(limit=8, max_age_hours=72):
         deduped.append(h)
         kept_tokens.append(toks)
     return deduped[:limit]
+
+
+# ----------------------------------------------------------------------------
+# Encryption watch (see the WATCH_* config near the top for what it looks for)
+# ----------------------------------------------------------------------------
+def _primitive_hit(t: str) -> bool:
+    """A named public-key primitive appears in lowercase text `t`. 'RSA
+    Conference' is the trade show, not the algorithm."""
+    return _word_hit(t.replace("rsa conference", " ").replace("rsac", " "),
+                     WATCH_PRIMITIVE_TERMS)
+
+
+def _watch_relevant(title: str) -> bool:
+    """Is this headline about the cryptography question at all?"""
+    t = title.lower()
+    if any(s in t for s in WATCH_CORE_SUBSTRINGS):
+        return True
+    if _word_hit(t, WATCH_CORE_WORDS) or _primitive_hit(t):
+        return True
+    if _word_hit(t, ["encryption"]) and _word_hit(t, WATCH_ENCRYPTION_CONTEXT):
+        return True
+    return _word_hit(t, ["quantum"]) and _word_hit(t, WATCH_QUANTUM_CONTEXT)
+
+
+def _watch_trigger(title: str) -> bool:
+    """Candidate for one of the two events being waited for: an agency naming /
+    confirming what is affected, or an attack on a named primitive. Keyword
+    logic can only nominate candidates — the source still has to be read."""
+    t = title.lower()
+    if (_word_hit(t, WATCH_AGENCY_TERMS) and _word_hit(t, WATCH_NAMING_TERMS)
+            and _watch_relevant(title)):
+        return True
+    return _word_hit(t, WATCH_ATTACK_TERMS) and _primitive_hit(t)
+
+
+def _watch_fix(title: str) -> bool:
+    """A crypto-desk story about the remedy (upgrade / new signatures /
+    migration proposal), not about the price reaction."""
+    t = title.lower()
+    return (_watch_relevant(title) and _word_hit(t, WATCH_FIX_TERMS)
+            and not _word_hit(t, WATCH_PRICE_TERMS))
+
+
+def fetch_encryption_watch(max_age_hours=WATCH_MAX_AGE_HOURS):
+    """Raw candidates for the encryption-watch section, as dicts of
+    {title, link, source, age, kind, flag}. `kind` is official / expert / fix /
+    news; `flag` marks a possible trigger. Rank and cap with rank_watch()
+    AFTER dropping already-sent items, so caps never starve new stories."""
+    out = []
+    try:
+        import feedparser  # noqa: F401  (availability check; _parse_feed uses it)
+    except Exception:
+        return out
+
+    def scan(url, classify, label=None):
+        try:
+            feed = _parse_feed(url)
+            feed_src = label or feed.feed.get("title", "")
+            for entry in feed.entries:
+                link = getattr(entry, "link", "")
+                title = getattr(entry, "title", "").strip()
+                if not title or _blocked(link) or _blocked(feed_src) or _blocked(title):
+                    continue
+                # Undated items are skipped: without a date there is no telling
+                # a new statement from one that has sat in the feed for a year.
+                age = _entry_age_hours(entry)
+                if age is None or age > max_age_hours:
+                    continue
+                kind = classify(title)
+                if not kind:
+                    continue
+                # Every NSA release that passes the gate is flagged: a further
+                # NSA statement is itself the event being waited for.
+                flag = _watch_trigger(title) or (kind == "official" and label == "NSA")
+                out.append({"title": title, "link": link, "source": feed_src,
+                            "age": age, "kind": kind, "flag": flag})
+        except Exception as e:  # noqa: BLE001
+            print(f"  ! watch feed {url}: {e}", file=sys.stderr)
+
+    for url, label in WATCH_OFFICIAL_FEEDS.items():
+        scan(url, lambda t: "official" if _watch_relevant(t) else None, label)
+    for url, label in WATCH_EXPERT_FEEDS.items():
+        scan(url, lambda t: "expert" if _watch_relevant(t) else None, label)
+    for url in CRYPTO_FEEDS:      # the fix, or a trigger; never price action
+        scan(url, lambda t: "fix" if _watch_fix(t) else ("news" if _watch_trigger(t) else None))
+    for url in NEWS_FEEDS:        # mainstream desks: triggers only
+        scan(url, lambda t: "news" if _watch_trigger(t) else None)
+    return out
+
+
+def rank_watch(items):
+    """Flagged first, then official > expert > fix > news, freshest first within
+    each. Near-duplicate headlines collapse onto the higher-ranked copy, and
+    per-kind caps apply to unflagged items only (a flagged item is never cut)."""
+    order = {k: i for i, k in enumerate(WATCH_KIND_ORDER)}
+    ranked = sorted(items, key=lambda h: (not h.get("flag"),
+                                          order.get(h.get("kind"), 99),
+                                          h.get("age", 9e9)))
+    kept, kept_tokens, seen, counts = [], [], set(), {}
+    for h in ranked:
+        key = _key(h)
+        toks = _title_tokens(h["title"])
+        if key in seen or any(_near_dupe(toks, kt) for kt in kept_tokens):
+            continue
+        if not h.get("flag"):
+            kind = h.get("kind")
+            counts[kind] = counts.get(kind, 0) + 1
+            if counts[kind] > WATCH_CAPS.get(kind, 3):
+                continue
+        seen.add(key)
+        kept.append(h)
+        kept_tokens.append(toks)
+    return kept
+
+
+def watch_flagged(items):
+    return [h for h in (items or []) if h.get("flag")]
 
 
 # ----------------------------------------------------------------------------
@@ -863,6 +1170,87 @@ def crypto_html(items):
     return f'<ul style="font-size:14px;margin:0 0 18px;padding-left:18px">{li}</ul>'
 
 
+WATCH_TITLE = "Encryption Watch — official statements & attack reports"
+WATCH_EMPTY = ("Nothing new: no agency statement, attack report or chain-upgrade "
+               "news in the watched feeds since the last recap.")
+# Crypto-desk feed titles are long ("CoinDesk: Bitcoin, Ethereum, Crypto News
+# and Price Data"); show a short name instead.
+WATCH_SHORT_SOURCE = {"theblock.co": "The Block", "decrypt.co": "Decrypt",
+                      "bitcoinmagazine.com": "Bitcoin Magazine",
+                      "coindesk.com": "CoinDesk"}
+
+
+def _age_label(age):
+    if age is None or age >= 9e8:
+        return ""
+    if age < 1:
+        return "<1h ago"
+    if age < 48:
+        return f"{age:.0f}h ago"
+    return f"{age / 24:.0f}d ago"
+
+
+def _watch_tag(h):
+    """The source name ('NSA', 'Schneier on Security'); a story about the
+    remedy is marked as such ('Chain fix · CoinDesk')."""
+    src = h.get("source", "")
+    link = h.get("link", "").lower()
+    for host, short in WATCH_SHORT_SOURCE.items():
+        if host in link:
+            src = short
+            break
+    if h.get("kind") == "fix":
+        return f"Chain fix · {src}" if src else "Chain fix"
+    return src or "Report"
+
+
+def _watch_alert(n):
+    return (f"{n} item{'s' if n != 1 else ''} below may be what you are waiting "
+            "for: an agency naming what is affected, or an attack on a named "
+            "algorithm. Keyword match only — read the source.")
+
+
+def watch_html(items):
+    import html as _html
+    if not items:
+        return f'<div style="font-size:13px;color:#777;margin-bottom:18px">{WATCH_EMPTY}</div>'
+    flagged = watch_flagged(items)
+    banner = ""
+    if flagged:
+        banner = ('<div style="background:#fff4e5;border:1px solid #f0c36d;border-radius:6px;'
+                  'padding:8px 12px;margin:6px 0 8px;font-size:13px">'
+                  f'&#9888; {_html.escape(_watch_alert(len(flagged)))}</div>')
+    li = ""
+    for h in items:
+        mark = '<b style="color:#b9770e">&#9888;</b> ' if h.get("flag") else ""
+        weight = "font-weight:600;" if h.get("flag") else ""
+        age = _age_label(h.get("age"))
+        age_html = f' <span style="color:#999;font-size:12px">{age}</span>' if age else ""
+        li += (f'<li style="margin-bottom:6px">{mark}'
+               f'<span style="font-size:11px;color:#666;text-transform:uppercase;'
+               f'letter-spacing:.03em">{_html.escape(_watch_tag(h))}</span><br>'
+               f'<a href="{_html.escape(h["link"], quote=True)}" '
+               f'style="color:#2c5fb3;text-decoration:none;{weight}">'
+               f'{_html.escape(h["title"])}</a>{age_html}</li>')
+    return f'{banner}<ul style="font-size:14px;margin:0 0 18px;padding-left:18px">{li}</ul>'
+
+
+def watch_text(items):
+    lines = [WATCH_TITLE.upper()]
+    if not items:
+        return lines + ["  " + WATCH_EMPTY, ""]
+    flagged = watch_flagged(items)
+    if flagged:
+        lines.append("  !! " + _watch_alert(len(flagged)))
+    for h in items:
+        mark = "!!" if h.get("flag") else " -"
+        age = _age_label(h.get("age"))
+        lines.append(f"  {mark} [{_watch_tag(h)}] {h['title']}"
+                     f"{' — ' + age if age else ''} ({h['link']})")
+    lines.append("")
+    return lines
+
+
 def _eu_uk_first(rows):
     """Put FTSE 100 (UK) at the top of the European table for the Europe run."""
     return sorted(rows, key=lambda r: 0 if "FTSE" in r["name"] else 1)
@@ -885,6 +1273,16 @@ def build_html(data, asof_label, session="us"):
     crypto = sec("Crypto — Institutional Flows", crypto_html(data["crypto"]))
     asia = data.get("asia")
     asia_sec = sec("Asia-Pacific (last close)", index_table(asia)) if asia else ""
+    # Encryption watch: rendered whenever the key is present (even if empty, so
+    # "nothing new" is stated, not implied). It leads the email only when it
+    # holds a possible trigger; otherwise it sits below the crypto section.
+    watch = data.get("watch")
+    if watch is not None:
+        watch_sec = sec(WATCH_TITLE.replace("&", "&amp;"), watch_html(watch))
+        if watch_flagged(watch):
+            snap = snap + watch_sec
+        else:
+            crypto = crypto + watch_sec
     if session == "europe":
         title = "Europe &amp; UK Market Recap"
         body = (snap + news + crypto
@@ -919,6 +1317,10 @@ def build_text(data, asof_label, session="us"):
     lines = [f"{title} — {asof_label}", ""]
     order = SESSION_REGIONS.get(session, REGION_ORDER)
     lines += snapshot_text(data, session)
+    watch = data.get("watch")
+    lead_watch = watch is not None and bool(watch_flagged(watch))
+    if lead_watch:                      # a possible trigger leads the email
+        lines += watch_text(watch)
     lines.append("MARKET NEWS — what moved things")
     if data["news"]:
         for region, group in group_news(data["news"], order):
@@ -936,6 +1338,8 @@ def build_text(data, asof_label, session="us"):
     else:
         lines.append("  No new institutional crypto-flow headlines since the last recap.")
     lines.append("")
+    if watch is not None and not lead_watch:
+        lines += watch_text(watch)
 
     def block(heading, rows, rate=False):
         lines.append(heading.upper())
@@ -1013,6 +1417,11 @@ def main():
                          "europe = UK/Europe-led recap after the European close")
     args = ap.parse_args()
 
+    # feedparser fetches with no timeout of its own, so one hung feed could eat
+    # the whole 10-minute job. Cap every plain socket read instead.
+    import socket
+    socket.setdefaulttimeout(25)
+
     print("Fetching market data...", file=sys.stderr)
     groups = [US_INDICES, EU_INDICES, ASIA_INDICES, FX, RATES, COMMODITIES]
     cache = fetch_quotes_batch([t for g in groups for _, t in g])
@@ -1026,6 +1435,7 @@ def main():
         "news": fetch_headlines(limit=90),
         "crypto": fetch_crypto_flows(limit=8),
     }
+    watch_raw = fetch_encryption_watch() if ENCRYPTION_WATCH else None
 
     # Sanity guard: if the data source is fully down (every quote n/a), fail the
     # run so the workflow's failure alert fires instead of sending an empty email.
@@ -1044,6 +1454,14 @@ def main():
     sent = load_sent()
     data["news"] = drop_seen(data["news"], sent)
     data["crypto"] = drop_seen(data["crypto"], sent)
+
+    # Encryption watch: drop what was already sent FIRST, then rank and cap, and
+    # keep a story it carries from also appearing in the news / crypto lists.
+    if watch_raw is not None:
+        data["watch"] = rank_watch(drop_seen(watch_raw, sent))
+        watch_keys = {_key(h) for h in data["watch"]}
+        data["news"] = [h for h in data["news"] if _key(h) not in watch_keys]
+        data["crypto"] = [h for h in data["crypto"] if _key(h) not in watch_keys]
 
     # Cap low-priority buckets (macro, Other) so home-region news dominates.
     counts, kept = {}, []
@@ -1067,6 +1485,10 @@ def main():
         asof_label = asof.strftime("%A, %B %d, %Y") + " (EU + US sessions)"
         subject = f"Market Recap — {asof.strftime('%a, %b %d, %Y')} (EU + US sessions)"
 
+    # A possible trigger is worth seeing from the inbox list, before opening.
+    if watch_flagged(data.get("watch")):
+        subject += " · ⚠ encryption watch"
+
     html = build_html(data, asof_label, args.session)
     text = build_text(data, asof_label, args.session)
 
@@ -1085,7 +1507,7 @@ def main():
     # Record what we just sent so the next recap can skip it.
     import time as _time
     now = _time.time()
-    for h in data["news"] + data["crypto"]:
+    for h in data["news"] + data["crypto"] + (data.get("watch") or []):
         sent[_key(h)] = now
     save_sent(sent)
 
