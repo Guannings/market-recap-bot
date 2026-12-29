@@ -258,14 +258,23 @@ has shut, so each index row is checked against its own market's clock
 |---|---|
 | nothing | the close of that market's latest session |
 | *still trading* | the session is under way: the price when the email was sent |
-| *just closed, may not be final* | the bell was less than 20 minutes ago (closing auction; Yahoo shows most indices 15 to 20 minutes late) |
+| *just closed, may not be final* | the bell was less than 30 minutes ago: the official close is still being worked out, and Yahoo shows most indices 15 to 20 minutes late |
 | *close of Thu 24 Dec* | an earlier close: the market has been shut since that day (a holiday there), or its newer bar did not arrive |
 
 A table's heading says "(close)" only when every row under it is one, and an
 earlier close is left out of the day's movers. FX, commodities and crypto trade
-around the clock, so their rows are the latest price. Early closes (half-days) are
-not known to the bot: on such a day a row can say *still trading* until the usual
-closing time.
+around the clock, so their rows are the latest price.
+
+Two limits. The closing times are a table in the script, checked against Yahoo's
+own session times and 5-minute bars on 29 December 2026; the bot cannot see the
+moment Yahoo replaces the last traded value with the official close, so the 30
+minutes are an allowance, not a measurement. And early closes (half-days) are not
+known to it: on such a day a row can say *still trading* until the usual closing
+time.
+
+In winter the Europe recap's own slot, 17:00 UTC, is the minute the STOXX indices
+stop being computed (18:00 in Frankfurt), so on those days the two STOXX rows of
+an on-time recap read *just closed, may not be final*.
 
 There is no holiday calendar: a recap also goes out on a market holiday. Its
 subject and date line then say that the session's home markets were shut, and the

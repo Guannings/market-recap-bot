@@ -31,8 +31,8 @@ def day(text: str) -> dt.date:
     ("^GSPC", "2026-12-01", "2026-12-02 12:00", "close"),      # before the open: yesterday's close is the latest
     ("^GSPC", "2026-12-02", "2026-12-02 20:59", "live"),       # one minute before the bell
     ("^GSPC", "2026-12-02", "2026-12-02 21:00", "settling"),   # the bell: not yet taken as final
-    ("^GSPC", "2026-12-02", "2026-12-02 21:19", "settling"),
-    ("^GSPC", "2026-12-02", "2026-12-02 21:20", "close"),
+    ("^GSPC", "2026-12-02", "2026-12-02 21:29", "settling"),
+    ("^GSPC", "2026-12-02", "2026-12-02 21:30", "close"),      # half an hour after the bell
     # a weekend
     ("^GSPC", "2026-12-04", "2026-12-05 12:00", "close"),
     ("^GSPC", "2026-12-04", "2026-12-07 13:00", "close"),      # Monday before the open
@@ -43,15 +43,22 @@ def day(text: str) -> dt.date:
     ("^GDAXI", "2026-12-28", "2026-12-29 06:38", "close"),     # Frankfurt was open
     # Asia at 06:38 UTC on a Tuesday
     ("^HSI", "2026-12-29", "2026-12-29 06:38", "live"),        # 14:38 in Hong Kong
+    ("^HSI", "2026-12-29", "2026-12-29 08:05", "live"),        # 16:05: the closing auction runs to 16:10
+    ("^HSI", "2026-12-29", "2026-12-29 08:10", "settling"),
+    ("^HSI", "2026-12-29", "2026-12-29 08:40", "close"),
     ("^TWII", "2026-12-29", "2026-12-29 06:38", "close"),      # Taipei shut at 13:30
-    ("^N225", "2026-12-29", "2026-12-29 06:38", "settling"),   # 15:38 in Tokyo: inside the 20 minutes after the bell
-    ("^N225", "2026-12-29", "2026-12-29 06:50", "close"),
+    ("^N225", "2026-12-29", "2026-12-29 06:38", "settling"),   # 15:38 in Tokyo: inside the half hour after the bell
+    ("^N225", "2026-12-29", "2026-12-29 06:59", "settling"),
+    ("^N225", "2026-12-29", "2026-12-29 07:00", "close"),
+    ("^AXJO", "2026-12-29", "2026-12-29 05:11", "live"),       # 16:11 in Sydney: the auction ends at 16:12
+    ("^AXJO", "2026-12-29", "2026-12-29 05:42", "close"),
     # Sydney is already in tomorrow when the US recap goes out
     ("^AXJO", "2026-12-29", "2026-12-28 23:30", "live"),
     ("^AXJO", "2026-12-28", "2026-12-28 23:30", "close"),
     # summer time: 16:30 in London is 15:30 UTC
     ("^FTSE", "2026-07-01", "2026-07-01 15:25", "live"),
     ("^FTSE", "2026-07-01", "2026-07-01 15:45", "settling"),
+    ("^FTSE", "2026-07-01", "2026-07-01 15:59", "settling"),
     ("^FTSE", "2026-07-01", "2026-07-01 16:00", "close"),
     ("^FTSE", "2026-12-02", "2026-12-02 16:25", "live"),       # winter: London is on UTC
     ("^FTSE", "2026-12-02", "2026-12-02 16:45", "settling"),
@@ -59,10 +66,14 @@ def day(text: str) -> dt.date:
     # the STOXX indices are computed until 18:00 in Frankfurt, which in winter is the Europe slot itself
     ("^STOXX", "2026-12-02", "2026-12-02 16:59", "live"),
     ("^STOXX", "2026-12-02", "2026-12-02 17:00", "settling"),
-    ("^STOXX", "2026-12-02", "2026-12-02 17:20", "close"),
+    ("^STOXX", "2026-12-02", "2026-12-02 17:29", "settling"),
+    ("^STOXX", "2026-12-02", "2026-12-02 17:30", "close"),
     ("^STOXX", "2026-07-01", "2026-07-01 17:00", "close"),     # summer: 19:00 in Frankfurt
-    ("^GDAXI", "2026-12-02", "2026-12-02 17:00", "close"),     # Xetra shut at 17:30: 30 minutes ago
+    ("^GDAXI", "2026-12-02", "2026-12-02 16:59", "settling"),
+    ("^GDAXI", "2026-12-02", "2026-12-02 17:00", "close"),     # Xetra shut at 17:30: half an hour ago
+    ("^FCHI", "2026-12-02", "2026-12-02 17:00", "close"),
     # the yield indices stop an hour before the stock market
+    ("^TNX", "2026-12-02", "2026-12-02 20:29", "settling"),
     ("^TNX", "2026-12-02", "2026-12-02 20:30", "close"),
     # no close to wait for
     ("EURUSD=X", "2026-12-02", "2026-12-02 17:00", "latest"),
@@ -156,7 +167,7 @@ def test_the_europe_email_does_not_call_a_moving_us_price_a_prior_close():
     text = m.build_text(data, "Wednesday, December 02, 2026 (UK & Europe close)", "europe")
     assert "PRIOR CLOSE" not in text
     assert "  S&P 500: 7,400.00  (+0.27%)  [still trading]" in text
-    # 17:00 UTC is 18:00 in Frankfurt: Xetra shut at 17:30, the STOXX indices are computed until 18:00
+    # 17:00 UTC is 18:00 in Frankfurt: Xetra shut at 17:30, half an hour ago; the STOXX indices are computed until 18:00
     assert "  DAX (Germany): 26,454.58  (+0.57%)\n" in text
     assert "  STOXX Europe 600: 661.52  (+0.68%)  [just closed, may not be final]" in text
     assert "STOXX Europe 600 (just closed, may not be final) 661.52 (+0.68%)" in text       # the snapshot line
@@ -213,3 +224,48 @@ def test_without_time_zone_data_nothing_is_marked(monkeypatch):
     monkeypatch.setattr(builtins, "__import__", no_zoneinfo)
     assert m.bar_status("^GSPC", day("2026-12-02"), at("2026-12-02 17:00")) is None
     assert m.bar_status("EURUSD=X", day("2026-12-02"), at("2026-12-02 17:00")) == "latest"
+
+
+def test_the_table_of_closing_times():
+    """The values, so that a change to one is a decision. Checked on 29 December 2026 against the
+    session Yahoo reports for each ticker and its 5-minute bars; the later of the two where they differ."""
+    assert m.MARKET_CLOSE == {
+        "^GSPC": ("America/New_York", (16, 0)), "^IXIC": ("America/New_York", (16, 0)),
+        "^DJI": ("America/New_York", (16, 0)), "^RUT": ("America/New_York", (16, 0)),
+        "^TNX": ("America/New_York", (15, 0)), "^FVX": ("America/New_York", (15, 0)), "^TYX": ("America/New_York", (15, 0)),
+        "^STOXX": ("Europe/Berlin", (18, 0)), "^STOXX50E": ("Europe/Berlin", (18, 0)),
+        "^GDAXI": ("Europe/Berlin", (17, 30)), "^FCHI": ("Europe/Paris", (17, 30)), "^FTSE": ("Europe/London", (16, 30)),
+        "^N225": ("Asia/Tokyo", (15, 30)), "^HSI": ("Asia/Hong_Kong", (16, 10)), "^KS11": ("Asia/Seoul", (15, 30)),
+        "^TWII": ("Asia/Taipei", (13, 30)), "^AXJO": ("Australia/Sydney", (16, 12)), "^NSEI": ("Asia/Kolkata", (15, 30)),
+    }
+    assert m.CLOSE_GRACE_MINUTES == 30
+
+
+def test_the_on_time_europe_recap_in_winter_and_in_summer():
+    """What the Europe recap calls its own rows when it goes out on the minute."""
+    def statuses(now, bar):
+        return {name.split(" (")[0]: m.bar_status(ticker, day(bar), at(now)) for name, ticker in m.EU_INDICES}
+
+    assert statuses("2026-12-02 17:00", "2026-12-02") == {
+        "STOXX Europe 600": "settling", "Euro STOXX 50": "settling", "DAX": "close", "FTSE 100": "close", "CAC 40": "close"}
+    assert set(statuses("2026-07-01 17:00", "2026-07-01").values()) == {"close"}
+    # and the US recap, at 23:30 UTC, of the US rows
+    for now, bar in (("2026-12-02 23:30", "2026-12-02"), ("2026-07-01 23:30", "2026-07-01")):
+        assert {m.bar_status(t, day(bar), at(now)) for _, t in m.US_INDICES + m.RATES} == {"close"}
+
+
+def test_without_a_clock_the_note_does_not_say_it_can_tell():
+    data = monday_28_december()
+    assert m.tables_note(data) == m.TABLES_NOTE
+    for r in data["eu"]:
+        r["status"] = None                                     # what bar_status gives without time-zone data
+    assert m.tables_note(data) == m.TABLES_NOTE_NO_CLOCK
+    text = m.build_text(data, "d", "us")
+    assert m.TABLES_NOTE_NO_CLOCK in text and m.TABLES_NOTE not in text
+    assert m.TABLES_NOTE_NO_CLOCK in m.build_html(data, "d", "us")
+    assert "\nEUROPE\n" in text and "EUROPE (CLOSE)" not in text
+    # a row with no price, or an instrument with no close to wait for, does not change the note
+    data = monday_28_december()
+    data["eu"].append({"name": "x", "ticker": "^GDAXI", "last": None, "prev": None, "asof": None, "status": None})
+    data["us"].append({"name": "a hand-made row", "last": 1.0, "prev": 1.0})
+    assert m.tables_note(data) == m.TABLES_NOTE

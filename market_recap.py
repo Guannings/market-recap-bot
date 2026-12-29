@@ -621,10 +621,20 @@ def fetch_quotes_batch(tickers):
 # email marks the cases that are not a close of the market's latest session. No
 # holiday calendar is needed for this: the date on the bar says it.
 #
-# (time zone, end of the regular session in local time). These are the regular
-# hours as of December 2026; CLOSE_GRACE_MINUTES covers the closing auction and
-# Yahoo's own delay. A ticker that is not listed is treated as having no close
-# to wait for (FX and futures trade around the clock on weekdays).
+# (time zone, end of the session in local time). Checked on 29 December 2026
+# against the session Yahoo reports for each ticker and against its 5-minute
+# bars of the week before. Where the two differ the later time is used:
+#   - Hong Kong and Sydney end with a closing auction (16:10, 16:12), which is
+#     where Yahoo's own session ends;
+#   - Yahoo's bars for the KOSPI stop at 15:00 although Seoul trades to 15:30,
+#     and for the two STOXX indices at 17:30 although STOXX computes them until
+#     18:00; the daily bar gets the official close later, at a moment this
+#     script cannot see.
+# CLOSE_GRACE_MINUTES covers what follows the bell: the closing auction where
+# the time above is the bell, the official close being worked out, and Yahoo's
+# delay (most indices are shown 15 to 20 minutes late). A ticker that is not
+# listed is treated as having no close to wait for (FX and futures trade around
+# the clock on weekdays). Early closes (half-days) are not known here.
 MARKET_CLOSE = {
     "^GSPC": ("America/New_York", (16, 0)), "^IXIC": ("America/New_York", (16, 0)),
     "^DJI": ("America/New_York", (16, 0)), "^RUT": ("America/New_York", (16, 0)),
@@ -634,11 +644,11 @@ MARKET_CLOSE = {
     "^STOXX": ("Europe/Berlin", (18, 0)), "^STOXX50E": ("Europe/Berlin", (18, 0)),
     "^GDAXI": ("Europe/Berlin", (17, 30)), "^FCHI": ("Europe/Paris", (17, 30)),
     "^FTSE": ("Europe/London", (16, 30)),
-    "^N225": ("Asia/Tokyo", (15, 30)), "^HSI": ("Asia/Hong_Kong", (16, 0)),
+    "^N225": ("Asia/Tokyo", (15, 30)), "^HSI": ("Asia/Hong_Kong", (16, 10)),
     "^KS11": ("Asia/Seoul", (15, 30)), "^TWII": ("Asia/Taipei", (13, 30)),
-    "^AXJO": ("Australia/Sydney", (16, 0)), "^NSEI": ("Asia/Kolkata", (15, 30)),
+    "^AXJO": ("Australia/Sydney", (16, 12)), "^NSEI": ("Asia/Kolkata", (15, 30)),
 }
-CLOSE_GRACE_MINUTES = 20
+CLOSE_GRACE_MINUTES = 30
 
 
 def bar_status(ticker, asof, now):
@@ -649,8 +659,7 @@ def bar_status(ticker, asof, now):
                 a later one: a close
       "live"    the market is in today's session: the price is still moving
       "settling" today's session ended less than CLOSE_GRACE_MINUTES ago: the
-                bar may not hold the final figure yet (closing auction, and
-                Yahoo shows most indices 15 to 20 minutes late)
+                bar may not hold the final figure yet
       "old"     the market has had a later weekday session than this bar (a
                 holiday there, or data that did not arrive): an earlier close
       "latest"  an instrument with no daily close to wait for
@@ -2190,6 +2199,20 @@ TABLES_NOTE = ("An index figure is a close unless its row says otherwise: \"stil
                "(for crypto, since 00:00 UTC).")
 
 
+TABLES_NOTE_NO_CLOCK = ("This machine has no time-zone data, so the bot could not tell a close from "
+                        "a price that was still moving: every figure is the latest daily bar when "
+                        "this was sent.")
+
+
+def tables_note(data):
+    """The line under the tables. It may only say "a close unless marked" when
+    every index row could be checked against its market's clock."""
+    rows = [r for g in ("us", "eu", "asia", "rates") for r in data.get(g) or [] if r.get("last") is not None]
+    if any(r.get("ticker") in MARKET_CLOSE and r.get("status") is None for r in rows):
+        return TABLES_NOTE_NO_CLOCK
+    return TABLES_NOTE
+
+
 def _eu_uk_first(rows):
     """Put FTSE 100 (UK) at the top of the European table for the Europe run."""
     return sorted(rows, key=lambda r: 0 if "FTSE" in r["name"] else 1)
@@ -2250,7 +2273,7 @@ def build_html(data, asof_label, session="us"):
                 + sec("FX", index_table(data["fx"]))
                 + sec("Rates", rates_table(data["rates"]))
                 + sec("Commodities", index_table(data["commodities"])))
-    body += f'<div style="font-size:12px;color:#888;margin:-8px 0 14px">{TABLES_NOTE}</div>'
+    body += f'<div style="font-size:12px;color:#888;margin:-8px 0 14px">{tables_note(data)}</div>'
     fred = f"<br>{FRED_NOTICE}" if (cx or {}).get("calendar") else ""
 
     return f"""<div style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;max-width:640px;color:#1a1a1a;line-height:1.5">
@@ -2319,7 +2342,7 @@ def build_text(data, asof_label, session="us"):
         block("FX", data["fx"])
         block("Rates", data["rates"], rate=True)
         block("Commodities", data["commodities"])
-    lines += [TABLES_NOTE, ""]
+    lines += [tables_note(data), ""]
 
     lines += [DISCLAIMER, "Data: Yahoo Finance + reputable finance RSS. On-chain: "
               "Coin Metrics community data (CC BY-NC 4.0). Fear & Greed: alternative.me."]

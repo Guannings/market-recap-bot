@@ -39,6 +39,8 @@ class World:
     def __init__(self, monkeypatch, now, bar_day, feeds=None, calendar=None):
         self.now, self.bar_day, self.asked = now, bar_day, {}
         monkeypatch.setattr(m, "_utcnow", lambda: self.now)
+        monkeypatch.setattr(m, "CRYPTO_MARKET", True)          # whatever the shell running the tests has set
+        monkeypatch.setattr(m, "ENCRYPTION_WATCH", True)
         monkeypatch.setattr(m, "fetch_quotes_batch", self.batch)
         monkeypatch.setattr(m, "fetch_quote", lambda ticker: (None, None, None))
         monkeypatch.setattr(m, "_parse_feed", lambda url: types.SimpleNamespace(
