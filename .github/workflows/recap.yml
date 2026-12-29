@@ -2,13 +2,14 @@ name: Market Recap Email
 
 on:
   schedule:
-    # GitHub Actions cron is UTC — and best-effort. Since late August 2026 GitHub
-    # has been starting scheduled runs hours late (this repo: 5–21h) and dropping
-    # some, so a cron line no longer means "run at this time".
+    # GitHub Actions cron is UTC — and best-effort. This repository's two fixed
+    # times started a median of two hours late from their first weeks (June
+    # 2026) and more than half a day late in the last one (the measured record
+    # is in the README), so a cron line does not mean "run at this time".
     #
     # This workflow therefore POLLS. Every run asks the script which recap is due
     # right now (SESSION_SLOTS_UTC in market_recap.py):
-    #   Europe/UK after 17:00 UTC Mon–Fri  => 1:00am GMT+8 next day
+    #   Europe/UK after 18:00 UTC Mon–Fri  => 2:00am GMT+8 next day
     #   US        after 23:30 UTC Mon–Fri  => 7:30am GMT+8 Tue–Sat
     # The first poll to arrive after a slot sends it, once; every other poll ends
     # in a few seconds. Minutes 7 and 37 because the top of the hour is GitHub's
@@ -17,7 +18,7 @@ on:
     - cron: "7,37 * * * *"
     # Two polls at the slot times themselves: if GitHub is on time that day,
     # the recap goes out on the minute instead of at :07 / :37.
-    - cron: "0 17 * * 1-5"
+    - cron: "0 18 * * 1-5"
     - cron: "30 23 * * 1-5"
   workflow_dispatch:   # manual run from the Actions tab; sends that session now
     inputs:
@@ -67,6 +68,10 @@ jobs:
 
       - name: Send recap (with retries)
         if: steps.due.outputs.sessions != ''
+        # Shorter than the job's own limit: a step that runs out of time fails,
+        # and the alert below still runs; a job that runs out of time is
+        # cancelled, and nothing after it does.
+        timeout-minutes: 12
         env:
           GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
@@ -74,15 +79,54 @@ jobs:
           # Optional repository VARIABLE (not a secret): set it to 0 to drop the
           # Encryption Watch section. Unset or anything else leaves it on.
           ENCRYPTION_WATCH: ${{ vars.ENCRYPTION_WATCH }}
+          # The same for the crypto prices / on-chain block.
+          CRYPTO_MARKET: ${{ vars.CRYPTO_MARKET }}
+          # Optional repository SECRET: a FRED API key adds the "Coming up" list
+          # of US data releases to the US recap. Unset leaves the list out.
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
           SESSIONS: ${{ steps.due.outputs.sessions }}
         run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Commit the record of an attempt and push it. Fails when the push is
+          # refused, and when there is nothing to push (then no attempt was
+          # recorded, which must not pass for "recorded").
+          save_record() {
+            git add .last_sent.json
+            if git diff --cached --quiet; then return 1; fi
+            git commit -q -m "state: $1 [skip ci]"
+            for try in 1 2 3; do
+              if git push -q; then return 0; fi
+              sleep 5
+              git pull -q --rebase || true
+            done
+            return 1
+          }
           for SESSION in $SESSIONS; do
             echo "Running session: $SESSION"
             n=0
             ok=0
             until [ $n -ge 3 ]; do
-              if python market_recap.py --session "$SESSION"; then
+              # Count the attempt and push that record BEFORE anything is sent.
+              # The record lives in this repository. If the push is refused (a
+              # protected branch, say), a recap could not be recorded either:
+              # the next poll would start from the old record and send it
+              # again, at every poll. So without the push, no send.
+              python market_recap.py --session "$SESSION" --count-attempt
+              if ! save_record "attempt at the $SESSION recap"; then
+                echo "The record cannot be pushed to the repository, so nothing is sent."
+                exit 1
+              fi
+              code=0
+              python market_recap.py --session "$SESSION" --attempt-counted || code=$?
+              if [ $code -eq 0 ]; then
                 ok=1
+                break
+              fi
+              # 3 and 4 are the bot saying its record file could not be written
+              # (EXIT_* in market_recap.py). Another try cannot help, and after
+              # 4 it would send the recap a second time.
+              if [ $code -eq 3 ] || [ $code -eq 4 ]; then
                 break
               fi
               n=$((n+1))
@@ -90,7 +134,7 @@ jobs:
               sleep 60
             done
             if [ $ok -ne 1 ]; then
-              echo "All attempts failed for $SESSION."
+              echo "The $SESSION recap did not go out cleanly (see above)."
               exit 1
             fi
           done
@@ -104,16 +148,26 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add .sent_news.json .last_sent.json
-          if ! git diff --cached --quiet; then
-            git commit -m "state: update sent-news de-dup [skip ci]"
-            git push || { git pull --rebase && git push; }
-          else
+          for FILE in .sent_news.json .last_sent.json; do
+            # (the list of stories does not exist before the first recap has gone out)
+            if [ -e "$FILE" ]; then git add "$FILE"; fi
+          done
+          if git diff --cached --quiet; then
             echo "No state change to commit."
+            exit 0
           fi
+          git commit -m "state: update sent-news de-dup [skip ci]"
+          for try in 1 2 3; do
+            if git push; then exit 0; fi
+            sleep 5
+            git pull --rebase || true
+          done
+          echo "The record of this run could not be pushed. If a recap went out, the next poll may send it again (each attempt is counted first, so at most MAX_ATTEMPTS_PER_SLOT times)."
+          exit 1
 
-      # If the recap failed after all retries, email you a short alert so you
-      # always know — instead of just silently getting no recap.
+      # If any step failed, email you a short alert so you always know —
+      # instead of just silently getting no recap. It does not use the bot: the
+      # bot may be what failed.
       - name: Alert on failure
         if: failure()
         env:
@@ -122,18 +176,26 @@ jobs:
           RECIPIENTS: ${{ secrets.RECIPIENTS }}
         run: |
           python3 - <<'PY'
-          import os, smtplib
+          import os, smtplib, ssl
           from email.mime.text import MIMEText
           s = os.environ["GMAIL_ADDRESS"]; pw = os.environ["GMAIL_APP_PASSWORD"]
-          to = [x.strip() for x in os.environ.get("RECIPIENTS", s).split(",") if x.strip()]
+          # RECIPIENTS, or the sender alone when that secret is not set (it then arrives empty)
+          to = [x.strip() for x in (os.environ.get("RECIPIENTS") or s).split(",") if x.strip()]
           run = "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          m = MIMEText("Your market recap workflow failed after 3 attempts.\n\n"
-                       "The next poll tries this slot once more, then gives it up. "
-                       "View the logs:\n" + run)
+          m = MIMEText("A run of your market recap workflow failed. Its log says at which step:\n"
+                       + run + "\n\nIf a recap is still due, the next poll tries again; "
+                       "a slot is given up after its attempts are used.")
           m["Subject"] = "⚠️ Market Recap FAILED — check the run"
           m["From"] = s; m["To"] = ", ".join(to)
-          with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as srv:
-              srv.login(s, pw); srv.sendmail(s, to, m.as_string())
+          try:
+              # context: without one, SMTP_SSL does not check the server's certificate
+              with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30,
+                                    context=ssl.create_default_context()) as srv:
+                  srv.login(s, pw); srv.sendmail(s, to, m.as_string())
+          except Exception as e:
+              # The kind of error only: a mail server's refusal names the address
+              # it refused, and this log is public.
+              raise SystemExit(f"The failure alert could not be sent: {type(e).__name__}")
           print("Failure alert sent.")
           PY
 

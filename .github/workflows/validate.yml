@@ -1,72 +1,55 @@
 name: validate
 
-# Safety gate: every PR (including Copilot's auto-fix PRs) must pass this before
-# it can merge. Runs the bot in --dry-run (no email sent, no secrets needed), so
-# a fix that doesn't even run can never reach your live bot.
+# Checks every pull request: the offline tests, then the bot itself in
+# --dry-run (no email is sent and no secret is needed).
+#
+# Every pull request, whatever files it touches. With a list of paths here, a
+# pull request that only ADDED a file was not checked at all, and
+# `python market_recap.py` looks in its own folder first: a new smtplib.py or
+# feedparser.py there is imported in place of the real one.
+#
+# Nothing is merged by this workflow. Until December 2026 a second job merged a
+# pull request from the Copilot agent by itself once the checks had passed. It
+# was taken out: such a pull request could change the tests and this very file,
+# so it could change the checks it had to pass, and it was merged with a
+# personal token into a branch whose scheduled job holds a mail login. That a
+# pull request can change its own checks is still true: the result of this
+# workflow is for the person who merges, who reads the diff as well.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - "market_recap.py"
-      - "requirements.txt"
-      - "requirements-dev.txt"
-      - "tests/**"
-      - ".github/workflows/**"
 
-# Read-only by default: the validate job runs code from the PR, so it gets no
-# write access. Only the auto-merge job below asks for more.
+# The jobs run code from the pull request, so they get no write access.
 permissions:
   contents: read
 
 jobs:
   validate:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.12 is what the sending workflow uses; the Mac installer looks for
+        # 3.13 first, then 3.12, 3.11 and 3.14.
+        python-version: ["3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
       - run: pip install -r requirements-dev.txt
       - name: Syntax check
         run: python -c "import ast; ast.parse(open('market_recap.py').read())"
-      - name: Unit tests (offline — logic only, no network)
+      - name: Unit tests (offline — see tests/conftest.py)
         run: pytest -q
+      # The live smoke tests ask Yahoo and the feeds for real data, so they run
+      # on one Python only.
       - name: Smoke test — what is due (no network, no email)
+        if: matrix.python-version == '3.12'
         run: python market_recap.py --due
       - name: Smoke test — US session (no email sent)
+        if: matrix.python-version == '3.12'
         run: python market_recap.py --dry-run
       - name: Smoke test — Europe session (no email sent)
+        if: matrix.python-version == '3.12'
         run: python market_recap.py --session europe --dry-run
-
-  # If the PR is from the Copilot agent and validation passed, merge it
-  # automatically — fully hands-off.
-  #
-  # "From the Copilot agent" is checked four ways, all of which must hold. The
-  # old test was only "the author's name contains 'copilot'", which any account
-  # named e.g. `copilot-fan` would pass.
-  #   1. the author is exactly `Copilot` (the coding agent's account) ...
-  #   2. ... and that account is a Bot, not a person;
-  #   3. the branch lives in THIS repository, not a fork;
-  #   4. the branch is one of the agent's own `copilot/...` branches.
-  automerge-copilot:
-    needs: validate
-    runs-on: ubuntu-latest
-    if: >-
-      ${{ github.event.pull_request.user.login == 'Copilot' &&
-          github.event.pull_request.user.type == 'Bot' &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
-          startsWith(github.event.pull_request.head.ref, 'copilot/') }}
-    permissions:
-      contents: write
-      pull-requests: write
-    steps:
-      - name: Squash-merge the validated Copilot PR
-        # Use the PAT, not GITHUB_TOKEN: runs triggered by a bot's PR get a
-        # read-only default token, which can't perform the merge.
-        env:
-          GH_TOKEN: ${{ secrets.AUTOFIX_PAT || secrets.GITHUB_TOKEN }}
-          PR: ${{ github.event.pull_request.number }}
-          REPO: ${{ github.repository }}
-        run: |
-          gh pr ready "$PR" --repo "$REPO" || true   # un-draft if still a draft
-          gh pr merge "$PR" --squash --repo "$REPO"

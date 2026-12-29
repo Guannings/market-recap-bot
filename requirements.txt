@@ -1,2 +1,12 @@
-yfinance>=0.2.40
-feedparser>=6.0.11
+# Lower bounds are the versions the bot was written against. The upper bounds
+# stop a new major version of a library from being picked up unseen by a job
+# that holds the mail login: nothing here was pinned before, and one run
+# resolved a new major version of pandas (3.x) on the day it was installed.
+# pandas is yfinance's; the bot reads the tables yfinance returns.
+yfinance>=0.2.40,<2
+feedparser>=6.0.11,<7
+pandas<4
+# The certificate authorities used when this Python has none of its own (see
+# gmail_tls). It comes with yfinance anyway. It is a list, versioned by date:
+# no upper bound, a newer list should be picked up.
+certifi>=2024.2.2
