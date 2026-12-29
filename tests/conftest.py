@@ -1,17 +1,44 @@
 """Nothing a test does may leave this machine or touch the bot's own records.
 
-The bot fetches prices and feeds, sends mail through Gmail and keeps two state
-files next to itself. A test that reached any of them by accident would send a
-real email or change what the next recap skips, so every test runs with the
-network refused, the mail classes replaced, the state files pointed at a
-temporary folder and the mail settings removed from the environment.
+The bot fetches prices and feeds, sends mail through Gmail and keeps two record
+files. A test that reached any of them by accident would send a real email or
+change what the next recap skips. So, before every test:
+
+  - Python's sockets refuse to connect, to send and to look a name up;
+  - the price library is refused by name. yfinance talks to Yahoo through
+    libcurl, which never touches Python's sockets: with the sockets alone
+    refused, a test that forgot to replace the fetch read live prices, and the
+    suite stayed green (shown by an independent review);
+  - urllib's opener, which the feed parser and the bot's own requests use, is
+    refused;
+  - the two mail classes are refused (a test that sends brings a recorder);
+  - the two record files are pointed at a temporary folder, twice over: by
+    name for each test, and through MARKET_RECAP_STATE_DIR for the whole
+    session, so that a test which loads the module again still cannot reach
+    the real ones;
+  - the mail settings are removed from the environment.
+
+A refusal is raised as a BaseException: the bot catches Exception in many
+places, and this must not be caught.
 """
+import os
+import shutil
 import smtplib
 import socket
+import tempfile
+import urllib.request
 
 import pytest
 
-import market_recap as m
+# Before the bot is imported: it reads this when it is loaded (and loaded again).
+_SESSION_STATE = tempfile.mkdtemp(prefix="market-recap-tests-")
+os.environ["MARKET_RECAP_STATE_DIR"] = _SESSION_STATE
+
+import market_recap as m  # noqa: E402
+
+
+def pytest_sessionfinish(session, exitstatus):
+    shutil.rmtree(_SESSION_STATE, ignore_errors=True)
 
 
 class LeftTheMachine(BaseException):
@@ -24,9 +51,24 @@ def _refuse(*args, **kwargs):
 
 @pytest.fixture(autouse=True)
 def nothing_leaves_this_machine(monkeypatch, tmp_path):
-    monkeypatch.setattr(socket.socket, "connect", _refuse)
-    monkeypatch.setattr(socket, "getaddrinfo", _refuse)
-    monkeypatch.setattr(socket, "create_connection", _refuse)
+    for name in ("connect", "connect_ex", "sendto", "sendmsg"):
+        monkeypatch.setattr(socket.socket, name, _refuse)
+    for name in ("getaddrinfo", "create_connection", "gethostbyname", "gethostbyname_ex", "gethostbyaddr", "getnameinfo"):
+        monkeypatch.setattr(socket, name, _refuse)
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", _refuse)
+    try:                                                    # the price library and what it fetches with
+        import yfinance
+        monkeypatch.setattr(yfinance, "download", _refuse)
+        monkeypatch.setattr(yfinance, "Ticker", _refuse)
+    except ImportError:
+        pass
+    try:
+        import curl_cffi
+        import curl_cffi.requests
+        monkeypatch.setattr(curl_cffi.Curl, "perform", _refuse)
+        monkeypatch.setattr(curl_cffi.requests.Session, "request", _refuse)
+    except (ImportError, AttributeError):
+        pass
     monkeypatch.setattr(smtplib, "SMTP_SSL", _refuse)       # a test that sends brings its own recorder
     monkeypatch.setattr(smtplib, "SMTP", _refuse)
     monkeypatch.setattr(m, "STATE_PATH", str(tmp_path / "sent_news.json"))

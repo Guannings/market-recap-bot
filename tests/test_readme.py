@@ -171,6 +171,11 @@ def test_what_the_page_says_of_the_workflows():
     # "A person merges it. Nothing is merged by itself."
     assert "A person merges it. Nothing is merged by itself." in FLAT
     assert all("gh pr merge" not in body for body in workflows.values())
+    assert "`validate.yml` runs for every pull request, with a read-only token and no secret" in FLAT
+    assert "paths:" not in workflows["validate.yml"] and "secrets." not in workflows["validate.yml"]
+    assert "One issue is open at a time" in FLAT and "gh issue comment" in workflows["autofix.yml"]
+    assert "GH_TOKEN: ${{ secrets.AUTOFIX_PAT || secrets.GITHUB_TOKEN }}" in workflows["autofix.yml"]
+    assert workflows["autofix.yml"].count("secrets.") == 2 and "AUTOFIX_PAT" not in workflows["recap.yml"]
     # the optional settings reach the sending workflow as the page says they can
     for line in ("ENCRYPTION_WATCH: ${{ vars.ENCRYPTION_WATCH }}", "CRYPTO_MARKET: ${{ vars.CRYPTO_MARKET }}",
                  "FRED_API_KEY: ${{ secrets.FRED_API_KEY }}"):

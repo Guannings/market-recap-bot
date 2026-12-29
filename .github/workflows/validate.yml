@@ -1,28 +1,23 @@
 name: validate
 
-# Checks every pull request that touches the bot: the offline tests, then the
-# bot itself in --dry-run (no email is sent and no secret is needed).
+# Checks every pull request: the offline tests, then the bot itself in
+# --dry-run (no email is sent and no secret is needed).
+#
+# Every pull request, whatever files it touches. With a list of paths here, a
+# pull request that only ADDED a file was not checked at all, and
+# `python market_recap.py` looks in its own folder first: a new smtplib.py or
+# feedparser.py there is imported in place of the real one.
 #
 # Nothing is merged by this workflow. Until December 2026 a second job merged a
 # pull request from the Copilot agent by itself once the checks had passed. It
 # was taken out: such a pull request could change the tests and this very file,
 # so it could change the checks it had to pass, and it was merged with a
-# personal token into a branch whose scheduled job holds a mail login. The
-# result of this workflow is for the person who merges.
+# personal token into a branch whose scheduled job holds a mail login. That a
+# pull request can change its own checks is still true: the result of this
+# workflow is for the person who merges, who reads the diff as well.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - "market_recap.py"
-      - "requirements.txt"
-      - "requirements-dev.txt"
-      - "pytest.ini"
-      - "README.md"
-      - "LICENSE"
-      - "tests/**"
-      - "mac/**"
-      - "schedule_record/**"
-      - ".github/workflows/**"
 
 # The jobs run code from the pull request, so they get no write access.
 permissions:
@@ -45,7 +40,7 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - name: Syntax check
         run: python -c "import ast; ast.parse(open('market_recap.py').read())"
-      - name: Unit tests (offline — the network is refused to every test)
+      - name: Unit tests (offline — see tests/conftest.py)
         run: pytest -q
       # The live smoke tests ask Yahoo and the feeds for real data, so they run
       # on one Python only.

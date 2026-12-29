@@ -80,6 +80,24 @@ def test_a_recap_sent_the_next_morning_shows_its_own_days_figures(monkeypatch, r
     assert state() == {"sent": {"us": "2026-12-28T23:30:00+00:00"}, "attempts": {}}
 
 
+def test_a_recap_sent_after_europe_has_reopened_still_shows_the_days_european_closes(monkeypatch, recorder):
+    """Tuesday 09:00 UTC, inside the ten hours: London and Frankfurt are an hour into Tuesday's session."""
+    def tuesday_nine(ticker):
+        bars = tuesday_morning(ticker)
+        if ticker in EUROPE:
+            bars = list(bars) + [day("2026-12-29")]
+        return bars
+
+    World(monkeypatch, at("2026-12-29 09:00"), tuesday_nine)
+    run(monkeypatch, "--session", "us")
+    subject, text, _ = the_email(recorder)
+    assert subject == "Market Recap — Mon, Dec 28, 2026 (EU + US sessions)"
+    dax = place("^GDAXI")
+    assert line_of(text, "  DAX (Germany): ") == f"  DAX (Germany): {99.0 + dax:,.2f}  ({1 / (98.0 + dax):+.2%})"     # Monday's bar
+    assert line_of(text, "  FTSE 100 (UK): ").endswith("[close of Thu 24 Dec]")
+    assert "[still trading]" not in text and "\nEUROPE\n" in text
+
+
 def test_the_same_recap_on_time_gives_the_same_asian_rows(monkeypatch, recorder):
     """At 23:30 UTC on the Monday, Tuesday's bars did not exist yet (but for Sydney's, half an hour old)."""
     def monday_evening(ticker):

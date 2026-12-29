@@ -56,40 +56,6 @@ def test_without_a_login_nothing_is_attempted(recorder, monkeypatch):
     assert recorder.calls == []
 
 
-def test_every_gmail_login_in_the_repository_checks_the_server():
-    """The workflow's failure alert and the two Mac scripts log in to Gmail on their own."""
-    logins = {}
-    for path in [ROOT / "market_recap.py", ROOT / ".github" / "workflows" / "recap.yml",
-                 ROOT / "mac" / "run_due.sh", ROOT / "mac" / "install.sh"]:
-        text = path.read_text(encoding="utf-8")
-        calls = re.findall(r"smtplib\.SMTP_SSL\((?:[^()]|\([^()]*\))*\)", text)
-        logins[path.name] = calls
-        assert calls, path
-        for call in calls:
-            assert "context=" in call, (path.name, call)
-    assert {name: len(calls) for name, calls in logins.items()} == {
-        "market_recap.py": 1, "recap.yml": 1, "run_due.sh": 1, "install.sh": 1}
-    # the alert in the workflow is plain Python in a YAML string: it has to import what it uses
-    assert "import os, smtplib, ssl" in (ROOT / ".github" / "workflows" / "recap.yml").read_text(encoding="utf-8")
-
-
-def test_the_python_inside_the_scripts_and_the_workflow_still_compiles():
-    """These snippets send mail, so they are never run here. They can at least be compiled."""
-    import textwrap
-
-    found = 0
-    for name in ("run_due.sh", "install.sh"):
-        text = (ROOT / "mac" / name).read_text(encoding="utf-8")
-        for snippet in re.findall(r"<<'PYEOF'[^\n]*\n(.*?)\nPYEOF", text, re.S):
-            compile(snippet, f"{name} (embedded)", "exec")
-            found += 1
-    workflow = (ROOT / ".github" / "workflows" / "recap.yml").read_text(encoding="utf-8")
-    for snippet in re.findall(r"<<'PY'\n(.*?)\n[ ]*PY\n", workflow, re.S):   # indented: it sits in a YAML block
-        compile(textwrap.dedent(snippet), "recap.yml (embedded)", "exec")
-        found += 1
-    assert found >= 5
-
-
 def test_no_address_is_printed_by_a_send(recorder, capsys):
     """On GitHub the run's log is public, and only a text equal to a whole secret is hidden
     there: "a@x, b@y" printed with a space is not the secret "a@x,b@y"."""

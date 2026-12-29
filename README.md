@@ -218,6 +218,16 @@ Copilot agent, and `validate.yml` checks the pull request the agent opens: the
 offline tests, then both recaps in `--dry-run`. A person merges it. Nothing is
 merged by itself.
 
+- One issue is open at a time: while it is, a further failed run is a comment on
+  it. (Under polling a fault outside the send would fail at every poll.)
+- `validate.yml` runs for every pull request, with a read-only token and no
+  secret. It runs from the pull request itself, so a pull request can change its
+  own checks: the person who merges reads the diff as well as the result.
+- The issue is opened with the secret `AUTOFIX_PAT` when there is one, otherwise
+  with the workflow's own token (the workflow's note says the agent may then not
+  start). The merge step that was removed used the same secret; opening an issue
+  is all this workflow does with it.
+
 The loop has run once, in a trial on 23 June 2026 with a failure put in on
 purpose. The issue was opened, the agent's pull request followed within a minute
 and its checks passed at 09:21 UTC; the automatic merge step that existed then
@@ -377,23 +387,37 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
-The suite is offline. Every test runs with the network refused, the mail classes
-replaced and the two state files pointed at a temporary folder, so a test cannot
-send an email or change what the next recap skips. It covers:
+The suite is offline. Before every test a guard (`tests/conftest.py`) refuses the
+ways out of the machine: Python's sockets, the price library (which fetches with
+libcurl and never touches those sockets), urllib's opener and the mail classes. It
+points the two record files at a temporary folder and takes the mail settings out
+of the environment, so a test cannot send an email or change what the next recap
+skips. The guard has tests of its own, which try each way out. The suite covers:
 
 - the pure logic: regions, the news admit/reject gate, the source policy, scoring,
   near-duplicates, the encryption-watch gates and ranking, which recap is due;
 - what each figure is called, with the clock held still: an ordinary day,
-  mid-session, the minutes after a bell, a weekend, Thanksgiving, 25 December,
-  summer time;
+  mid-session, the minutes after a bell, a weekend, summer time;
+- the recap's day: a recap sent the next morning, a holiday at home and one
+  elsewhere, a run by hand in mid-session, the movers by sign;
 - the Gmail login: a recording stand-in checks that the connection verifies the
   server, and that no address is printed;
+- the records: nothing is sent when the record cannot be written, and a file is
+  replaced whole or left as it was;
+- the two jobs as they are in this repository: `mac/run_due.sh` and the
+  workflow's steps are run with stand-ins for Python, `sleep`, `gh` and GitHub
+  (a local repository), so that no mail and no network are involved;
+- the workflows as text: what may start them, what they may run, that nothing
+  merges, that every login to Gmail checks the server;
 - the crypto figures' dates and the notices the data sources ask for;
-- the whole run, from the command line to the email and the state files, with
-  Yahoo, the feeds and Gmail replaced.
+- the whole run, from the command line to the email and the record files, with
+  Yahoo, the feeds and Gmail replaced;
+- this page: its figures are held against the code and the saved run list.
 
-They run in the `validate` workflow on every pull request that touches the bot,
-before the live `--dry-run` smoke tests.
+They run in the `validate` workflow on every pull request, before the live
+`--dry-run` smoke tests. `mac/install.sh` is not run by any test (it installs
+background jobs and sends a delivery test): it is read, parsed and its Python
+compiled.
 
 ## Notes
 

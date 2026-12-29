@@ -4,9 +4,10 @@ name: Auto-fix on failure
 # agent so that it investigates and opens a pull request. The `validate`
 # workflow checks that pull request; a person merges it.
 #
-# The record so far: one run, in a trial on 23 June 2026 (see the README). The
-# one scheduled failure since, on 6 August 2026, was a job GitHub never gave a
-# machine, and no run of this workflow followed it.
+# The record so far: one run that did anything, in a trial on 23 June 2026 (see
+# the README); the other 246 were skipped, as this workflow is after every run
+# that did not fail. The one scheduled failure since, on 6 August 2026, was a
+# job GitHub never gave a machine, and no run of this workflow followed it.
 on:
   workflow_run:
     workflows: ["Market Recap Email"]
@@ -51,6 +52,15 @@ jobs:
           fix must pass the \`validate\` checks, and a person will merge it.
           EOF
           )
+          # One open issue at a time. Under polling a fault outside the send
+          # fails at every poll: without this, every failed run opened a new
+          # issue (and started a new agent session).
+          OPEN=$(gh issue list --repo "$REPO" --state open --limit 100 --json number,title \
+                   --jq '[.[] | select(.title == "Auto-fix: Market Recap workflow failed")][0].number // empty')
+          if [ -n "$OPEN" ]; then
+            gh issue comment "$OPEN" --repo "$REPO" --body "Another run failed: $RUN_URL"
+            exit 0
+          fi
           # Try assigning the Copilot agent; if that handle isn't accepted,
           # still create the issue (the @copilot mention can start it).
           gh issue create --repo "$REPO" \

@@ -26,6 +26,9 @@ Configuration is read from environment variables (see .env.example):
     RECIPIENTS            comma-separated list; defaults to GMAIL_ADDRESS
     FRED_API_KEY          optional; adds a "Coming up" list of US data releases
     CRYPTO_MARKET         optional; 0 turns the crypto prices/on-chain block off
+    MARKET_RECAP_STATE_DIR  optional; the folder of the two record files, when
+                          they should not sit next to this script (the GitHub
+                          workflow and the Mac scripts expect them there)
 """
 
 from __future__ import annotations
@@ -1227,7 +1230,11 @@ def fetch_headlines(limit=8):
 # (and day-to-day runs) don't repeat the same stories. State lives in a small
 # committed JSON file; the workflow commits it after each send.
 # ----------------------------------------------------------------------------
-STATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".sent_news.json")
+# Both record files sit next to this script unless MARKET_RECAP_STATE_DIR names
+# another folder. (The tests name one: a module that is loaded again then still
+# points away from the real files.)
+STATE_DIR = os.environ.get("MARKET_RECAP_STATE_DIR") or os.path.dirname(os.path.abspath(__file__))
+STATE_PATH = os.path.join(STATE_DIR, ".sent_news.json")
 # How long a sent headline is remembered. This MUST be longer than the oldest
 # headline any section admits (NEWS_MAX_AGE_HOURS, CRYPTO_MAX_AGE_HOURS,
 # WATCH_MAX_AGE_HOURS): at the old value of 36h a story that stayed in its feed
@@ -1334,7 +1341,7 @@ EXIT_SENT_NOT_RECORDED = 4      # the recap went out and could not be recorded
 # workflow tries 3 times per run, so 6 = two runs), instead of re-failing and
 # re-alerting on every poll until the slot expires.
 MAX_ATTEMPTS_PER_SLOT = 6
-LAST_SENT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".last_sent.json")
+LAST_SENT_PATH = os.path.join(STATE_DIR, ".last_sent.json")
 
 
 def _utcnow():
