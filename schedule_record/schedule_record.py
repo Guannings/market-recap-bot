@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""How late GitHub started this repository's scheduled runs.
+
+    python schedule_record/schedule_record.py                       # the saved list
+    gh run list --workflow recap.yml --limit 400 \
+        --json number,event,conclusion,createdAt > runs.json
+    python schedule_record/schedule_record.py runs.json             # a fresh one
+
+The input is the public list of runs of the "Market Recap Email" workflow; no
+log is read. From 23 June to 4 December 2026 the workflow had two cron lines,
+17:00 and 23:30 UTC on weekdays. From 4 December it polled (every 30 minutes
+plus the two slot times) until it was switched off on 7 December.
+
+The list does not say which slot a run belongs to, and a run that starts after
+the NEXT slot looks like that slot's. So each run is measured against the
+latest slot at or before its start, which can only understate how late it was:
+every lateness figure here is a lower bound. The count of slots that got no run
+is a lower bound too (slots minus runs).
+"""
+import datetime as dt
+import json
+import pathlib
+import statistics
+import sys
+
+UTC = dt.timezone.utc
+SLOTS = ((17, 0), (23, 30))                                     # UTC, Monday to Friday
+FIRST_SLOT = dt.datetime(2026, 6, 23, 17, 0, tzinfo=UTC)        # both cron lines were in place by 08:40 UTC that day
+POLLING_FROM = dt.datetime(2026, 12, 4, 6, 58, 11, tzinfo=UTC)  # pull request #5 merged
+SWITCHED_OFF = dt.datetime(2026, 12, 7, 14, 28, 19, tzinfo=UTC)  # workflow disabled by hand
+SAVED = pathlib.Path(__file__).with_name("runs-2026-12-29.json")
+
+
+def when(text):
+    return dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def slot_at_or_before(moment):
+    for back in range(8):
+        d = (moment - dt.timedelta(days=back)).date()
+        for hh, mm in sorted(SLOTS, reverse=True):
+            slot = dt.datetime(d.year, d.month, d.day, hh, mm, tzinfo=UTC)
+            if slot <= moment and slot.weekday() < 5:
+                return slot
+    raise ValueError(moment)
+
+
+def slots_between(start, end):
+    """The weekday slots from `start` (included) to `end` (excluded)."""
+    out, d = [], start.date()
+    while dt.datetime(d.year, d.month, d.day, tzinfo=UTC) < end:
+        for hh, mm in SLOTS:
+            slot = dt.datetime(d.year, d.month, d.day, hh, mm, tzinfo=UTC)
+            if slot.weekday() < 5 and start <= slot < end:
+                out.append(slot)
+        d += dt.timedelta(days=1)
+    return out
+
+
+def polls_asked_for(start, end):
+    """Runs the polling cron lines ask for between two moments: minutes 7 and 37
+    of every hour, plus the two slot times on weekdays."""
+    n, t = 0, start.replace(second=0, microsecond=0)
+    while t < end:
+        if t > start and (t.minute in (7, 37) or ((t.hour, t.minute) in SLOTS and t.weekday() < 5)):
+            n += 1
+        t += dt.timedelta(minutes=1)
+    return n
+
+
+def record(runs):
+    scheduled = sorted((when(r["createdAt"]), r) for r in runs if r["event"] == "schedule")
+    fixed = [(t, r) for t, r in scheduled if t < POLLING_FROM]
+    polling = [(t, r) for t, r in scheduled if t >= POLLING_FROM]
+    late = [((t - slot_at_or_before(t)).total_seconds() / 60.0, slot_at_or_before(t)) for t, _ in fixed]
+    minutes = sorted(x for x, _ in late)
+    by_month = {}
+    for x, slot in late:
+        by_month.setdefault(slot.strftime("%Y-%m"), []).append(x)
+    slots = slots_between(FIRST_SLOT, POLLING_FROM)
+    return {
+        "runs": len(runs),
+        "scheduled": len(scheduled),
+        "scheduled_ok": sum(r["conclusion"] == "success" for _, r in scheduled),
+        "scheduled_failed": [r["number"] for _, r in scheduled if r["conclusion"] != "success"],
+        "by_hand": sum(r["event"] != "schedule" for r in runs),
+        "fixed_runs": len(fixed),
+        "fixed_slots": len(slots),
+        "slots_without_a_run_at_least": max(0, len(slots) - len(fixed)),
+        "over_an_hour": sum(x > 60 for x in minutes),
+        "median_minutes": statistics.median(minutes),
+        "median_minutes_by_month": {k: statistics.median(v) for k, v in sorted(by_month.items())},
+        "runs_by_month": {k: len(v) for k, v in sorted(by_month.items())},
+        "latest_hours": max(minutes) / 60.0,
+        "polling_runs": len(polling),
+        "polling_asked_for": polls_asked_for(POLLING_FROM, SWITCHED_OFF),
+        "first": min(when(r["createdAt"]) for r in runs),
+        "last": max(when(r["createdAt"]) for r in runs),
+    }
+
+
+def hm(minutes):
+    return f"{int(minutes // 60)} h {int(round(minutes % 60)):02d} min"
+
+
+def main():
+    path = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else SAVED
+    rec = record(json.loads(path.read_text()))
+    print(f"{rec['runs']} runs, {rec['first']:%d %b %Y} to {rec['last']:%d %b %Y}: {rec['scheduled']} scheduled "
+          f"({rec['scheduled_ok']} succeeded), {rec['by_hand']} started by hand")
+    print(f"\nTwo fixed times (to {POLLING_FROM:%d %b %Y}): {rec['fixed_runs']} runs for {rec['fixed_slots']} slots; "
+          f"at least {rec['slots_without_a_run_at_least']} slots got no run")
+    print(f"  started more than an hour after the latest slot before them: {rec['over_an_hour']} of {rec['fixed_runs']}")
+    print(f"  median: at least {hm(rec['median_minutes'])}; latest: at least {rec['latest_hours']:.1f} hours")
+    for month, med in rec["median_minutes_by_month"].items():
+        print(f"    {month}: {rec['runs_by_month'][month]:3d} runs, median at least {hm(med)}")
+    print(f"\nPolling ({POLLING_FROM:%d %b} to {SWITCHED_OFF:%d %b %Y}): GitHub started {rec['polling_runs']} runs; "
+          f"the cron lines asked for {rec['polling_asked_for']}")
+
+
+if __name__ == "__main__":
+    main()

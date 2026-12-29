@@ -1,0 +1,166 @@
+"""The README's figures and wording, held against the code and the saved run list.
+
+A number written into the README by hand goes stale without anyone noticing.
+These tests fail when the page and the code stop saying the same thing.
+"""
+import datetime as dt
+import importlib.util
+import json
+import pathlib
+import shutil
+import subprocess
+
+import pytest
+
+import market_recap as m
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+README = (ROOT / "README.md").read_text(encoding="utf-8")
+FLAT = " ".join(README.split())
+
+
+def load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_schedule_record_is_what_the_saved_run_list_gives():
+    sr = load(ROOT / "schedule_record" / "schedule_record.py", "schedule_record")
+    rec = sr.record(json.loads(sr.SAVED.read_text()))
+    assert f"{rec['runs']} runs from 23 June to 7 December 2026" in FLAT
+    assert (rec["first"].date(), rec["last"].date()) == (dt.date(2026, 6, 23), dt.date(2026, 12, 7))
+    assert f"{rec['over_an_hour']} of the {rec['fixed_runs']} scheduled runs started more than an hour after their slot" in FLAT
+    assert f"The median was at least {sr.hm(rec['median_minutes'])};" in FLAT
+    months = rec["median_minutes_by_month"]
+    full = {k: v for k, v in months.items() if rec["runs_by_month"][k] >= 10}       # December has four runs
+    low, high = min(full, key=full.get), max(full, key=full.get)
+    assert (low, high) == ("2026-08", "2026-11")
+    assert (f"from {sr.hm(full[low]).replace('0 h ', '')} in August, the lowest, to "
+            f"{sr.hm(full[high])} in November") in FLAT
+    assert f"at least {rec['latest_hours']:.1f} hours late" in FLAT
+    assert f"at least {rec['slots_without_a_run_at_least']} of the {rec['fixed_slots']} slots got no run" in FLAT
+    assert f"the cron lines asked for {rec['polling_asked_for']} runs" in FLAT
+    assert f"GitHub started {rec['polling_runs']}." in FLAT
+    assert f"{rec['scheduled_ok']} of the {rec['scheduled']} scheduled runs succeeded once started" in FLAT
+    assert rec["scheduled_failed"] == [71] and rec["by_hand"] == 6
+
+
+def test_the_schedule_record_measures_what_it_says():
+    """Two made-up runs, so that the arithmetic is checked on something small."""
+    sr = load(ROOT / "schedule_record" / "schedule_record.py", "schedule_record_small")
+    runs = [{"number": 1, "event": "schedule", "conclusion": "success", "createdAt": "2026-06-23T17:30:00Z"},
+            {"number": 2, "event": "schedule", "conclusion": "success", "createdAt": "2026-06-24T01:30:00Z"},  # 2 h after 23:30
+            {"number": 3, "event": "workflow_dispatch", "conclusion": "failure", "createdAt": "2026-06-23T09:00:00Z"}]
+    rec = sr.record(runs)
+    assert (rec["scheduled"], rec["by_hand"], rec["fixed_runs"], rec["polling_runs"]) == (2, 1, 2, 0)
+    assert rec["median_minutes"] == 75.0 and rec["latest_hours"] == 2.0 and rec["over_an_hour"] == 1
+    assert sr.slot_at_or_before(sr.when("2026-06-27T10:00:00Z")) == sr.when("2026-06-26T23:30:00Z")      # a Saturday
+    assert len(sr.slots_between(sr.when("2026-06-22T00:00:00Z"), sr.when("2026-06-29T00:00:00Z"))) == 10
+    # one hour of polling: minutes 7 and 37, and the 17:00 slot on a weekday
+    assert sr.polls_asked_for(sr.when("2026-12-04T16:30:00Z"), sr.when("2026-12-04T17:30:00Z")) == 3
+    assert sr.polls_asked_for(sr.when("2026-12-05T16:30:00Z"), sr.when("2026-12-05T17:30:00Z")) == 2      # a Saturday
+    assert sr.hm(292.4) == "4 h 52 min" and sr.hm(47) == "0 h 47 min"
+
+
+def test_the_times_and_limits_are_the_codes():
+    assert m.SESSION_SLOTS_UTC == {"europe": (17, 0), "us": (23, 30)}
+    assert "after `23:30 UTC` Mon–Fri" in FLAT and "after `17:00 UTC` Mon–Fri" in FLAT
+    assert f"(Europe {m.MAX_LATE_HOURS['europe']}h, US {m.MAX_LATE_HOURS['us']}h)" in FLAT
+    assert f"only sends a slot less than {m.BOOTSTRAP_LATE_HOURS} hours old" in FLAT
+    assert f"the bell was less than {m.CLOSE_GRACE_MINUTES} minutes ago" in FLAT
+    assert f"dropped when more than {m.ONCHAIN_MAX_AGE_DAYS} days old" in FLAT
+    assert m.FNG_MAX_AGE_DAYS == 1 and "only if it is today's or yesterday's" in FLAT
+    assert f"due in the next {m.CALENDAR_DAYS} days" in FLAT
+    # the Mac job: two rounds of three attempts, half an hour apart
+    run_due = (ROOT / "mac" / "run_due.sh").read_text(encoding="utf-8")
+    assert m.MAX_ATTEMPTS_PER_SLOT == 6 and "COOLDOWN_SECONDS=1800" in run_due and 'while [ "$TRY" -lt 3 ]' in run_due
+    assert "Three failed attempts: you get an alert email, one more round 30 minutes later, then that slot is dropped." in FLAT
+    # the workflow's polling lines
+    workflow = (ROOT / ".github" / "workflows" / "recap.yml").read_text(encoding="utf-8")
+    assert '- cron: "7,37 * * * *"' in workflow and "(`7,37 * * * *`, plus one poll at each slot time)" in FLAT
+
+
+def test_the_words_on_a_row_are_the_codes():
+    now = dt.datetime(2026, 12, 29, 6, 38, tzinfo=dt.timezone.utc)
+    marks = {status: m.row_mark({"status": status, "asof": dt.date(2026, 12, 24)})
+             for status in ("close", "live", "settling", "old", "latest", None)}
+    assert marks == {"close": "", "live": "still trading", "settling": "just closed, may not be final",
+                     "old": "close of Thu 24 Dec", "latest": "", None: ""}
+    for words in ("*still trading*", "*just closed, may not be final*", "*close of Thu 24 Dec*"):
+        assert f"| {words} |" in README
+    assert m.bar_status("^FTSE", dt.date(2026, 12, 24), now) == "old"          # the README's example is this week's
+
+
+def test_every_region_is_named():
+    listed = FLAT.split("grouped by region (")[1].split(")")[0]
+    assert [r.strip() for r in listed.replace("China, Taiwan & India", "CTI").split(",")] == [
+        r.replace("China, Taiwan & India", "CTI") for r in
+        ["Global", "United States", "United Kingdom", "Europe", "Japan & Korea", "China, Taiwan & India",
+         "Middle East", "Australia", "Other"]]
+    assert set(m.REGION_ORDER) == {"Global", "United States", "United Kingdom", "Europe", "Japan & Korea",
+                                   "China, Taiwan & India", "Middle East", "Australia", "Other"}
+
+
+def test_the_ranking_is_the_one_described():
+    def score(title, **extra):
+        return m.score_headline({"title": title, **extra})
+
+    assert score("a quiet day", wrap=True) == 6.0
+    assert score("cpi") == 3.0 and score("payrolls and gdp") == 6.0 and score("rate cut after selloff") == 6.0
+    assert score("earnings") == 1.5 and score("merger") == 1.5
+    assert score("nvidia") == 1.0 and len(m.BIGCAP_TERMS) == 18
+    assert score("a quiet day", age=0.0) == 2.0 and score("a quiet day", age=48.0) == 0.0
+    assert ("6 points for a market-wrap title, 3 for each central-bank, macro-data or big-move term "
+            '(CPI, payrolls, GDP, "rate cut", "selloff"), 1.5 for each company-news term (earnings, merger), '
+            "1 for each of 18 very large companies it names, and up to 2 for freshness") in FLAT
+
+
+def test_the_notices_and_the_files_named_exist():
+    assert m.FRED_NOTICE in FLAT
+    assert "CC BY-NC 4.0" in FLAT and "alternative.me" in FLAT
+    for path in ("mac/install.sh", "mac/status.sh", "mac/uninstall.sh", "mac/run_due.sh",
+                 "schedule_record/schedule_record.py", ".github/workflows/recap.yml",
+                 ".github/workflows/validate.yml", ".github/workflows/autofix.yml", ".env.example"):
+        assert (ROOT / path).exists(), path
+    for name in ("install.sh", "status.sh", "uninstall.sh"):
+        assert f"bash mac/{name}" in README
+    assert "python schedule_record/schedule_record.py" in README
+    for name in ("MARKET_CLOSE", "BLOCKED_DOMAINS", "BLOCKED_SOURCE_SUBSTRINGS", "BLOCKED_PATH_PARTS", "MAX_LATE_HOURS",
+                 "MAX_ATTEMPTS_PER_SLOT", "SESSION_SLOTS_UTC", "SNAPSHOT_GAUGES", "CRYPTO_KIND_CAPS", "ONCHAIN_METRICS"):
+        assert f"`{name}`" in README and hasattr(m, name), name
+    # the Mac scripts' own name for the job and for the state address, as the README gives them
+    install = (ROOT / "mac" / "install.sh").read_text(encoding="utf-8")
+    assert 'LABEL="com.guannings.market-recap-bot"' in install and "STATE_URL=" in install
+    assert "`com.guannings.market-recap-bot`" in README
+
+
+def test_what_the_page_says_of_the_workflows():
+    workflows = {p.name: "\n".join(line for line in p.read_text(encoding="utf-8").splitlines()
+                                   if not line.lstrip().startswith("#"))
+                 for p in (ROOT / ".github" / "workflows").glob("*.yml")}
+    # "A person merges it. Nothing is merged by itself."
+    assert "A person merges it. Nothing is merged by itself." in FLAT
+    assert all("gh pr merge" not in body for body in workflows.values())
+    # the optional settings reach the sending workflow as the page says they can
+    for line in ("ENCRYPTION_WATCH: ${{ vars.ENCRYPTION_WATCH }}", "CRYPTO_MARKET: ${{ vars.CRYPTO_MARKET }}",
+                 "FRED_API_KEY: ${{ secrets.FRED_API_KEY }}"):
+        assert line in workflows["recap.yml"]
+    # the mail login goes to the two steps that send, and to no other
+    assert workflows["recap.yml"].count("GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}") == 2
+    assert "GMAIL" not in workflows["validate.yml"] and "GMAIL" not in workflows["autofix.yml"]
+
+
+def test_the_licence_file_is_the_standard_text():
+    text = (ROOT / "LICENSE").read_text(encoding="utf-8")
+    assert text.startswith("MIT License\n") and text.rstrip().endswith("OTHER DEALINGS IN THE\nSOFTWARE.")
+    assert "Released under the [MIT License](LICENSE)." in README
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("name", ["install.sh", "run_due.sh", "status.sh", "uninstall.sh"])
+def test_the_mac_scripts_parse(name):
+    """`bash -n` reads a script without running any of it."""
+    done = subprocess.run(["bash", "-n", str(ROOT / "mac" / name)], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr

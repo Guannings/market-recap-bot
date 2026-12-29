@@ -74,6 +74,11 @@ jobs:
           # Optional repository VARIABLE (not a secret): set it to 0 to drop the
           # Encryption Watch section. Unset or anything else leaves it on.
           ENCRYPTION_WATCH: ${{ vars.ENCRYPTION_WATCH }}
+          # The same for the crypto prices / on-chain block.
+          CRYPTO_MARKET: ${{ vars.CRYPTO_MARKET }}
+          # Optional repository SECRET: a FRED API key adds the "Coming up" list
+          # of US data releases to the US recap. Unset leaves the list out.
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
           SESSIONS: ${{ steps.due.outputs.sessions }}
         run: |
           for SESSION in $SESSIONS; do
@@ -132,10 +137,15 @@ jobs:
                        "View the logs:\n" + run)
           m["Subject"] = "⚠️ Market Recap FAILED — check the run"
           m["From"] = s; m["To"] = ", ".join(to)
-          # context: without one, SMTP_SSL does not check the server's certificate
-          with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30,
-                                context=ssl.create_default_context()) as srv:
-              srv.login(s, pw); srv.sendmail(s, to, m.as_string())
+          try:
+              # context: without one, SMTP_SSL does not check the server's certificate
+              with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30,
+                                    context=ssl.create_default_context()) as srv:
+                  srv.login(s, pw); srv.sendmail(s, to, m.as_string())
+          except Exception as e:
+              # The kind of error only: a mail server's refusal names the address
+              # it refused, and this log is public.
+              raise SystemExit(f"The failure alert could not be sent: {type(e).__name__}")
           print("Failure alert sent.")
           PY
 
