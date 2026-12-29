@@ -588,16 +588,104 @@ def fetch_quotes_batch(tickers):
     return out
 
 
-def collect(group, cache=None):
+# ----------------------------------------------------------------------------
+# What a price is: today's close, a price still moving, or an older close
+# ----------------------------------------------------------------------------
+# Yahoo's newest daily bar is the latest PRICE. It is a close only once the
+# market has shut: while the market trades the bar keeps moving, and on a market
+# holiday the newest bar is an earlier day's. Up to December 2026 both were
+# printed under headings that said "close" (two runs a minute apart gave two
+# Hang Seng "closes", and a Monday recap showed the FTSE of the Thursday before
+# as that day's). So each row is checked against its own market's clock, and the
+# email marks the two cases that are not "today's close". No holiday calendar is
+# needed for this: the date on the bar says it.
+#
+# (time zone, end of the regular session in local time). These are the regular
+# hours as of December 2026; CLOSE_GRACE_MINUTES covers the closing auction and
+# Yahoo's own delay. A ticker that is not listed is treated as having no close
+# to wait for (FX and futures trade around the clock on weekdays).
+MARKET_CLOSE = {
+    "^GSPC": ("America/New_York", (16, 0)), "^IXIC": ("America/New_York", (16, 0)),
+    "^DJI": ("America/New_York", (16, 0)), "^RUT": ("America/New_York", (16, 0)),
+    # Cboe's Treasury-yield indices stop at 3 p.m. New York time.
+    "^TNX": ("America/New_York", (15, 0)), "^FVX": ("America/New_York", (15, 0)),
+    "^TYX": ("America/New_York", (15, 0)),
+    "^STOXX": ("Europe/Berlin", (18, 0)), "^STOXX50E": ("Europe/Berlin", (18, 0)),
+    "^GDAXI": ("Europe/Berlin", (17, 30)), "^FCHI": ("Europe/Paris", (17, 30)),
+    "^FTSE": ("Europe/London", (16, 30)),
+    "^N225": ("Asia/Tokyo", (15, 30)), "^HSI": ("Asia/Hong_Kong", (16, 0)),
+    "^KS11": ("Asia/Seoul", (15, 30)), "^TWII": ("Asia/Taipei", (13, 30)),
+    "^AXJO": ("Australia/Sydney", (16, 0)), "^NSEI": ("Asia/Kolkata", (15, 30)),
+}
+CLOSE_GRACE_MINUTES = 20
+
+
+def bar_status(ticker, asof, now):
+    """What the newest daily bar of `ticker`, dated `asof`, is at the moment
+    `now` (timezone-aware):
+
+      "close"   the session it belongs to has ended, and the market has not had
+                a later one: a close
+      "live"    the market is in today's session: the price is still moving
+      "old"     the market has had a later weekday session than this bar (a
+                holiday there, or data that did not arrive): an earlier close
+      "latest"  an instrument with no daily close to wait for
+      None      there is no bar, or this machine has no time-zone data
+    """
+    if asof is None:
+        return None
+    hours = MARKET_CLOSE.get(ticker)
+    if hours is None:
+        return "latest"
+    zone, (hh, mm) = hours
+    try:
+        from zoneinfo import ZoneInfo
+        local = now.astimezone(ZoneInfo(zone))
+    except Exception:  # noqa: BLE001 — no tz database (bare Windows): say nothing rather than guess
+        return None
+    ends = local.replace(hour=hh, minute=mm, second=0, microsecond=0) + dt.timedelta(minutes=CLOSE_GRACE_MINUTES)
+    ended_today = local >= ends
+    if asof == local.date() and not ended_today:
+        return "live"
+    # the last weekday on which this market can have finished a session by now
+    expected = local.date() if ended_today else local.date() - dt.timedelta(days=1)
+    while expected.weekday() >= 5:
+        expected -= dt.timedelta(days=1)
+    return "close" if asof >= expected else "old"
+
+
+def row_mark(r):
+    """The words that go next to a row that is not a close of the latest
+    session: "still trading", or the day its close is from. "" otherwise."""
+    status = r.get("status")
+    if status == "live":
+        return "still trading"
+    if status == "old" and r.get("asof"):
+        return f"close of {r['asof'].strftime('%a %d %b')}"
+    return ""
+
+
+def heading_for(base, rows):
+    """`base (close)` when every row is a close of its latest session, which is
+    the usual case; plain `base` when a row is marked, so that the heading does
+    not say what a row beside it takes back."""
+    statuses = {r.get("status") for r in rows if r.get("last") is not None}
+    return f"{base} (close)" if statuses == {"close"} else base
+
+
+def collect(group, cache=None, now=None):
     """Build rows for a group, using the batch `cache` when present and only
-    falling back to a slower per-ticker fetch for tickers the batch missed."""
+    falling back to a slower per-ticker fetch for tickers the batch missed.
+    Each row says what its price is (see bar_status) at the moment `now`."""
+    now = now or _utcnow()
     rows = []
     for name, ticker in group:
         if cache and ticker in cache:
             last, prev, asof = cache[ticker]
         else:
             last, prev, asof = fetch_quote(ticker)
-        rows.append({"name": name, "ticker": ticker, "last": last, "prev": prev, "asof": asof})
+        rows.append({"name": name, "ticker": ticker, "last": last, "prev": prev, "asof": asof,
+                     "status": bar_status(ticker, asof, now) if last is not None else None})
     return rows
 
 
@@ -1576,6 +1664,9 @@ def _gauge_move(r, rate=False):
     if not r or r["last"] is None:
         return None
     short = r["name"].split(" (")[0]
+    mark = row_mark(r)
+    if mark:                    # "FTSE 100 (close of Thu 24 Dec)", "S&P 500 (still trading)"
+        short = f"{short} ({mark})"
     if rate:
         ch = bps_change(r["last"], r["prev"])
         return (short, f'{fmt(r["last"])}%', sign(ch, " bps", 1), ch)
@@ -1612,6 +1703,8 @@ def top_movers(data, n=3):
     rows = []
     for grp in ("us", "eu", "asia", "commodities"):
         for r in data.get(grp, []):
+            if r.get("status") == "old":
+                continue                    # an earlier day's move is not one of today's movers
             ch = pct_change(r["last"], r["prev"])
             if ch is not None:
                 rows.append((r["name"].split(" (")[0], ch))
@@ -1662,12 +1755,17 @@ def snapshot_text(data, session):
     return lines
 
 
+def _mark_html(r):
+    mark = row_mark(r)
+    return f' <span style="color:#999;font-size:12px">· {mark}</span>' if mark else ""
+
+
 def index_table(rows):
     body = ""
     for r in rows:
         ch = pct_change(r["last"], r["prev"])
         body += (
-            f'<tr><td style="padding:5px 0">{r["name"]}</td>'
+            f'<tr><td style="padding:5px 0">{r["name"]}{_mark_html(r)}</td>'
             f'<td style="text-align:right">{fmt(r["last"])}</td>'
             f'<td style="text-align:right;color:{color(ch)}">{sign(ch)}</td></tr>'
         )
@@ -1682,7 +1780,7 @@ def rates_table(rows):
     for r in rows:
         ch = bps_change(r["last"], r["prev"])
         body += (
-            f'<tr><td style="padding:5px 0">{r["name"]}</td>'
+            f'<tr><td style="padding:5px 0">{r["name"]}{_mark_html(r)}</td>'
             f'<td style="text-align:right">{fmt(r["last"])}%</td>'
             f'<td style="text-align:right;color:{color(ch)}">{sign(ch, " bps", 1)}</td></tr>'
         )
@@ -1974,6 +2072,13 @@ def watch_text(items):
     return lines
 
 
+# One line under the tables on what the figures are.
+TABLES_NOTE = ("An index is a close unless a row says otherwise: \"still trading\" is the price "
+               "when this was sent, and a date is the close of that day (the market has been "
+               "shut since). FX and commodities trade around the clock: latest price, with "
+               "the change since the previous daily bar.")
+
+
 def _eu_uk_first(rows):
     """Put FTSE 100 (UK) at the top of the European table for the Europe run."""
     return sorted(rows, key=lambda r: 0 if "FTSE" in r["name"] else 1)
@@ -1999,7 +2104,7 @@ def build_html(data, asof_label, session="us"):
     crypto = (sec(CRYPTO_NEWS_TITLE, crypto_html(data["crypto"]))
               + crypto_market_html(cx, session, h3))
     asia = data.get("asia")
-    asia_sec = sec("Asia-Pacific (last close)", index_table(asia)) if asia else ""
+    asia_sec = sec(heading_for("Asia-Pacific", asia), index_table(asia)) if asia else ""
     # Encryption watch: rendered whenever the key is present (even if empty, so
     # "nothing new" is stated, not implied). It leads the email only when it
     # holds a possible trigger; otherwise it sits below the crypto section.
@@ -2013,21 +2118,22 @@ def build_html(data, asof_label, session="us"):
     if session == "europe":
         title = "Europe &amp; UK Market Recap"
         body = (snap + news + crypto
-                + sec("Europe &amp; UK (close)", index_table(_eu_uk_first(data["eu"])))
+                + sec(heading_for("Europe &amp; UK", data["eu"]), index_table(_eu_uk_first(data["eu"])))
                 + sec("FX (EUR, GBP)", index_table(data["fx"]))
                 + sec("Rates", rates_table(data["rates"]))
                 + sec("Commodities", index_table(data["commodities"]))
                 + asia_sec
-                + sec("US (prior close, reference)", index_table(data["us"])))
+                + sec(heading_for("US", data["us"]), index_table(data["us"])))
     else:
         title = "Market Recap"
         body = (snap + news + crypto
-                + sec("US Indices (close)", index_table(data["us"]))
-                + sec("Europe (close)", index_table(data["eu"]))
+                + sec(heading_for("US Indices", data["us"]), index_table(data["us"]))
+                + sec(heading_for("Europe", data["eu"]), index_table(data["eu"]))
                 + asia_sec
                 + sec("FX", index_table(data["fx"]))
                 + sec("Rates", rates_table(data["rates"]))
                 + sec("Commodities", index_table(data["commodities"])))
+    body += f'<div style="font-size:12px;color:#888;margin:-8px 0 14px">{TABLES_NOTE}</div>'
 
     return f"""<div style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;max-width:640px;color:#1a1a1a;line-height:1.5">
 <h2 style="margin:0 0 2px">{title}</h2>
@@ -2069,30 +2175,33 @@ def build_text(data, asof_label, session="us"):
     def block(heading, rows, rate=False):
         lines.append(heading.upper())
         for r in rows:
+            mark = row_mark(r)
+            mark = f"  [{mark}]" if mark else ""
             if rate:
                 ch = bps_change(r["last"], r["prev"])
-                lines.append(f"  {r['name']}: {fmt(r['last'])}%  ({sign(ch, ' bps', 1)})")
+                lines.append(f"  {r['name']}: {fmt(r['last'])}%  ({sign(ch, ' bps', 1)}){mark}")
             else:
                 ch = pct_change(r["last"], r["prev"])
-                lines.append(f"  {r['name']}: {fmt(r['last'])}  ({sign(ch)})")
+                lines.append(f"  {r['name']}: {fmt(r['last'])}  ({sign(ch)}){mark}")
         lines.append("")
 
     if session == "europe":
-        block("Europe & UK (close)", _eu_uk_first(data["eu"]))
+        block(heading_for("Europe & UK", data["eu"]), _eu_uk_first(data["eu"]))
         block("FX (EUR, GBP)", data["fx"])
         block("Rates", data["rates"], rate=True)
         block("Commodities", data["commodities"])
         if data.get("asia"):
-            block("Asia-Pacific (last close)", data["asia"])
-        block("US (prior close, reference)", data["us"])
+            block(heading_for("Asia-Pacific", data["asia"]), data["asia"])
+        block(heading_for("US", data["us"]), data["us"])
     else:
-        block("US Indices (close)", data["us"])
-        block("Europe (close)", data["eu"])
+        block(heading_for("US Indices", data["us"]), data["us"])
+        block(heading_for("Europe", data["eu"]), data["eu"])
         if data.get("asia"):
-            block("Asia-Pacific (last close)", data["asia"])
+            block(heading_for("Asia-Pacific", data["asia"]), data["asia"])
         block("FX", data["fx"])
         block("Rates", data["rates"], rate=True)
         block("Commodities", data["commodities"])
+    lines += [TABLES_NOTE, ""]
 
     lines += [DISCLAIMER, "Data: Yahoo Finance + reputable finance RSS. On-chain: "
               "Coin Metrics community data. Fear & Greed: alternative.me."]
@@ -2133,6 +2242,33 @@ def send_email(subject, text_body, html_body):
     raise SystemExit(f"Email send failed after retries: {last_err}")
 
 
+def date_line(session, data, now):
+    """(the line under the title, the email subject) for this recap.
+
+    The date is the newest bar of the session's home markets, as before. When
+    those markets did not trade on the day of the slot this recap belongs to (a
+    holiday: a US recap went out on Thanksgiving 2026 as if it were a trading
+    day), the date is the slot's own and both lines say the markets were shut;
+    the tables then show the last close with its date."""
+    europe = session == "europe"
+    home = data["eu"] if europe else data["us"]
+    who = "UK & Europe" if europe else "US"
+    slot_day = latest_slot(session, now).date()
+    bars = [r["asof"] for r in home if r.get("asof")]
+    if bars and max(bars) < slot_day:
+        last = max(bars).strftime("%a, %b %d")
+        label = (slot_day.strftime("%A, %B %d, %Y")
+                 + f" ({who} markets were shut; figures are the close of {last})")
+        name = "Europe & UK Market Recap" if europe else "Market Recap"
+        return label, f"{name} — {slot_day.strftime('%a, %b %d, %Y')} ({who} markets shut)"
+    asof = max(bars) if bars else dt.date.today()
+    if europe:
+        return (asof.strftime("%A, %B %d, %Y") + " (UK & Europe close)",
+                f"Europe & UK Market Recap — {asof.strftime('%a, %b %d, %Y')}")
+    return (asof.strftime("%A, %B %d, %Y") + " (EU + US sessions)",
+            f"Market Recap — {asof.strftime('%a, %b %d, %Y')} (EU + US sessions)")
+
+
 # ----------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser(description="Email a EU+US market recap.")
@@ -2167,12 +2303,12 @@ def main():
     groups = [US_INDICES, EU_INDICES, ASIA_INDICES, FX, RATES, COMMODITIES]
     cache = fetch_quotes_batch([t for g in groups for _, t in g])
     data = {
-        "us": collect(US_INDICES, cache),
-        "eu": collect(EU_INDICES, cache),
-        "asia": collect(ASIA_INDICES, cache),
-        "fx": collect(FX, cache),
-        "rates": collect(RATES, cache),
-        "commodities": collect(COMMODITIES, cache),
+        "us": collect(US_INDICES, cache, started),
+        "eu": collect(EU_INDICES, cache, started),
+        "asia": collect(ASIA_INDICES, cache, started),
+        "fx": collect(FX, cache, started),
+        "rates": collect(RATES, cache, started),
+        "commodities": collect(COMMODITIES, cache, started),
         "news": fetch_headlines(limit=90),
         "crypto": fetch_crypto_news(),
     }
@@ -2226,15 +2362,7 @@ def main():
         kept.append(h)
     data["news"] = kept
 
-    # Date label: Europe run keys off EU data; US run keys off US data.
-    if args.session == "europe":
-        asof = next((r["asof"] for r in data["eu"] if r["asof"]), dt.date.today())
-        asof_label = asof.strftime("%A, %B %d, %Y") + " (UK & Europe close)"
-        subject = f"Europe & UK Market Recap — {asof.strftime('%a, %b %d, %Y')}"
-    else:
-        asof = next((r["asof"] for r in data["us"] if r["asof"]), dt.date.today())
-        asof_label = asof.strftime("%A, %B %d, %Y") + " (EU + US sessions)"
-        subject = f"Market Recap — {asof.strftime('%a, %b %d, %Y')} (EU + US sessions)"
+    asof_label, subject = date_line(args.session, data, started)
 
     # A possible trigger is worth seeing from the inbox list, before opening.
     if watch_flagged(data.get("watch")):
