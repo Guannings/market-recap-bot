@@ -16,11 +16,11 @@ region (Global, United States, United Kingdom, Europe, Japan & Korea, China, Tai
 **Asia-Pacific**, FX, rates, and commodities. Promotional listicles, crime/accident
 stories, and other non-market noise are filtered out.
 
-**Every index figure says what it is.** A row is a close only once its own market's
-session has ended. Otherwise the row is marked: *still trading*, *just closed, may
-not be final*, or, when that market has been shut since (a holiday there), the day
-of its close, as in *close of Thu 24 Dec*. See
-[What each figure is](#what-each-figure-is).
+**Every figure belongs to the day in the date line, or says which day it is from.**
+A row is the close of that day only once its own market's session has ended.
+Otherwise the row is marked: *still trading*, *just closed, may not be final*, or,
+when that market had no session that day (a holiday there), the day of its last
+close, as in *close of Thu 24 Dec*. See [What each figure is](#what-each-figure-is).
 
 Each email carries a **crypto section** for BTC and ETH. The headlines come
 from five English crypto desks (The Block, Decrypt, Bitcoin Magazine, CoinDesk,
@@ -250,20 +250,38 @@ bash mac/uninstall.sh    # stop sending from this Mac
 
 ## What each figure is
 
-Yahoo's newest daily bar is the latest *price*. It is a close only once the market
-has shut, so each index row is checked against its own market's clock
-(`MARKET_CLOSE`: time zone and end of the regular session).
+A recap is about one day, the one in its date line: the day of the slot it was sent
+for. Yahoo's newest daily bar is the latest *price*, of whatever day that market is
+in by then. So each row takes the newest bar dated on or before the recap's day,
+and an index row is then checked against its own market's clock (`MARKET_CLOSE`:
+time zone and end of the regular session).
 
 | The row says | It means |
 |---|---|
-| nothing | the close of that market's latest session |
+| nothing | the close of the recap's day |
 | *still trading* | the session is under way: the price when the email was sent |
 | *just closed, may not be final* | the bell was less than 30 minutes ago: the official close is still being worked out, and Yahoo shows most indices 15 to 20 minutes late |
-| *close of Thu 24 Dec* | an earlier close: the market has been shut since that day (a holiday there), or its newer bar did not arrive |
+| *close of Thu 24 Dec* | an earlier close: the market had no session on the recap's day (a holiday there), or its figure for that day did not arrive |
 
-A table's heading says "(close)" only when every row under it is one, and an
-earlier close is left out of the day's movers. FX, commodities and crypto trade
-around the clock, so their rows are the latest price.
+A table's heading says "(close)" only when every row under it is one. FX,
+commodities and crypto trade around the clock: their row is the last price of the
+recap's day so far, and it is dated like the others when they have no bar of that
+day (futures on 25 December).
+
+The movers line lists rows of the recap's day only: a rise as a gainer, a fall as a
+loser, so a list can be shorter than three or missing, and a mover that is still
+trading says so.
+
+A recap that goes out late (up to `MAX_LATE_HOURS`) shows the same day's figures as
+one sent on time. It does not pick up the next morning's Asian closes, and in summer
+the FX rows of the US recap are the recap's day, not the new London day that began
+half an hour earlier.
+
+The date line and the subject say what the session's own markets did that day. On
+a holiday there they say the markets were shut, and the tables show the last close
+with its day; there is no holiday calendar, the date on the bar says it. For a run
+by hand in mid-session they say *still trading*. The US recap names a European
+session only when a European index has a bar of that day.
 
 Two limits. The closing times are a table in the script, checked against Yahoo's
 own session times and 5-minute bars on 29 December 2026; the bot cannot see the
@@ -275,10 +293,6 @@ time.
 In winter the Europe recap's own slot, 17:00 UTC, is the minute the STOXX indices
 stop being computed (18:00 in Frankfurt), so on those days the two STOXX rows of
 an on-time recap read *just closed, may not be final*.
-
-There is no holiday calendar: a recap also goes out on a market holiday. Its
-subject and date line then say that the session's home markets were shut, and the
-tables show each market's last close with its day.
 
 Percent change for indices, FX, and commodities, where $P$ is the row's figure and
 $P_{\text{prev}}$ the daily close before it:

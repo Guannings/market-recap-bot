@@ -551,35 +551,40 @@ def _blocked(text: str) -> bool:
 # ----------------------------------------------------------------------------
 # Market data
 # ----------------------------------------------------------------------------
-def fetch_quote(ticker: str, retries: int = 3):
-    """Return (last_close, prev_close, as_of_date) or (None, None, None).
-    Retries a few times because Yahoo occasionally returns empty/ratelimited."""
+def _daily_closes(series):
+    """[(date, close), ...] oldest first from a column of daily closes, rows
+    without a figure dropped. The date is the bar's own, in its market's zone."""
+    return [(idx.date(), float(v)) for idx, v in series.dropna().items()]
+
+
+def fetch_bars(ticker: str, retries: int = 3):
+    """One ticker's daily closes of the last week, [(date, close), ...] oldest
+    first, or [] when nothing came back. Retries a few times because Yahoo
+    occasionally returns empty/ratelimited."""
     import time as _time
     try:
         import yfinance as yf
     except Exception as e:  # noqa: BLE001
         print(f"  ! yfinance import failed: {e}", file=sys.stderr)
-        return None, None, None
+        return []
     for attempt in range(1, retries + 1):
         try:
             hist = yf.Ticker(ticker).history(period="7d", interval="1d")
-            closes = hist["Close"].dropna()
-            if len(closes) >= 2:
-                return float(closes.iloc[-1]), float(closes.iloc[-2]), closes.index[-1].date()
-            if len(closes) == 1:
-                return float(closes.iloc[-1]), None, closes.index[-1].date()
+            bars = _daily_closes(hist["Close"])
+            if bars:
+                return bars
             # empty result -> retry
         except Exception as e:  # noqa: BLE001
             if attempt == retries:
                 print(f"  ! {ticker}: {e}", file=sys.stderr)
         _time.sleep(1.5 * attempt)
-    return None, None, None
+    return []
 
 
-def fetch_quotes_batch(tickers):
+def fetch_bars_batch(tickers):
     """Fetch every ticker in ONE Yahoo request (fast, fewer rate-limit hits).
-    Returns {ticker: (last, prev, asof)} for those that came back; anything
-    missing is left out so the caller can retry it individually."""
+    Returns {ticker: [(date, close), ...]}, oldest first, for those that came
+    back; anything missing is left out so the caller can ask for it alone."""
     out = {}
     tickers = list(dict.fromkeys(tickers))  # de-dup, keep order
     if not tickers:
@@ -599,14 +604,33 @@ def fetch_quotes_batch(tickers):
         try:
             # Multi-ticker download is column-multiindexed by ticker; a single
             # ticker comes back flat.
-            closes = (df[tk]["Close"] if len(tickers) > 1 else df["Close"]).dropna()
-            if len(closes) >= 2:
-                out[tk] = (float(closes.iloc[-1]), float(closes.iloc[-2]), closes.index[-1].date())
-            elif len(closes) == 1:
-                out[tk] = (float(closes.iloc[-1]), None, closes.index[-1].date())
+            bars = _daily_closes(df[tk]["Close"] if len(tickers) > 1 else df["Close"])
+            if bars:
+                out[tk] = bars
         except Exception:  # noqa: BLE001
-            pass  # missing -> caller falls back to the per-ticker fetch
+            pass  # missing -> the caller asks for this ticker alone
     return out
+
+
+def fetch_all_bars(tickers):
+    """Daily closes for every ticker: the one batch request, then a slower
+    request of its own for each ticker the batch missed ([] if that fails too)."""
+    cache = fetch_bars_batch(tickers)
+    for tk in dict.fromkeys(tickers):
+        if not cache.get(tk):
+            cache[tk] = fetch_bars(tk)
+    return cache
+
+
+def pick_bar(bars, day=None):
+    """(last, prev, asof) from daily closes [(date, close), ...] oldest first:
+    the newest bar, or with `day` the newest one dated on or before that day,
+    and the close before it. (None, None, None) when there is none."""
+    bars = [(d, c) for d, c in bars or [] if c is not None and (day is None or d <= day)]
+    if not bars:
+        return None, None, None
+    asof, last = bars[-1]
+    return last, (bars[-2][1] if len(bars) >= 2 else None), asof
 
 
 # ----------------------------------------------------------------------------
@@ -687,10 +711,53 @@ def bar_status(ticker, asof, now):
     return "close" if asof >= expected else "old"
 
 
+# ----------------------------------------------------------------------------
+# The recap's day
+# ----------------------------------------------------------------------------
+# A recap is about one day: the day in its date line. bar_status() says whether
+# a bar is a close; it does not say of WHICH day. Printing every market's
+# newest bar put other days' figures under that date: a US recap sent the next
+# morning (it may go out up to 10 hours late) listed Tuesday's Asian closes as
+# Monday's top gainers, the Europe recap on a US holiday showed the previous
+# day's US closes under "US (close)", and in summer the newest FX bar at
+# 23:30 UTC is already the next day's, half an hour old (Yahoo dates FX bars by
+# London's calendar day).
+#
+# So each row takes the newest bar dated ON OR BEFORE the recap's day. A bar of
+# that day is a close, or a price still moving, by its market's clock. A bar of
+# an earlier day means the market had no session on the recap's day (a holiday
+# there) or its figure did not arrive: the row is marked with its own day and
+# is left out of the day's movers.
+def recap_day(session, cache, now):
+    """The day a recap made at `now` is about: the day of the slot it belongs
+    to, or a later day when the session's home markets already have a bar of
+    one (a run by hand while the next session is under way)."""
+    home = EU_INDICES if session == "europe" else US_INDICES
+    days = [cache[t][-1][0] for _, t in home if cache.get(t)]
+    return max([latest_slot(session, now).date()] + days)
+
+
+def row_status(ticker, asof, now, day):
+    """What the bar dated `asof`, chosen for a recap about `day`, is:
+
+      "old"      a bar of an earlier day than the recap's, for any instrument
+      "close", "live", "settling", "latest", None
+                 a bar of the recap's day, as bar_status() reads it; a market
+                 that has traded since (a recap sent late) has a close of
+                 that day all the same
+    """
+    if asof is None:
+        return None
+    if asof < day:
+        return "old"
+    status = bar_status(ticker, asof, now)
+    return "close" if status == "old" else status
+
+
 def row_mark(r):
-    """The words that go next to a row that is not a close of the latest
-    session: "still trading", "just closed, may not be final", or the day its
-    close is from. "" otherwise."""
+    """The words that go next to a row that is not a close of the recap's day:
+    "still trading", "just closed, may not be final", or the day its close is
+    from. "" otherwise."""
     status = r.get("status")
     if status == "live":
         return "still trading"
@@ -702,26 +769,30 @@ def row_mark(r):
 
 
 def heading_for(base, rows):
-    """`base (close)` when every row is a close of its latest session, which is
+    """`base (close)` when every row is a close of the recap's day, which is
     the usual case; plain `base` when a row is marked, so that the heading does
     not say what a row beside it takes back."""
     statuses = {r.get("status") for r in rows if r.get("last") is not None}
     return f"{base} (close)" if statuses == {"close"} else base
 
 
-def collect(group, cache=None, now=None):
-    """Build rows for a group, using the batch `cache` when present and only
-    falling back to a slower per-ticker fetch for tickers the batch missed.
-    Each row says what its price is (see bar_status) at the moment `now`."""
+def collect(group, cache, now=None, day=None):
+    """Rows for a group from `cache`, {ticker: [(date, close), ...]} as
+    fetch_all_bars() returns it. With `day`, the recap's day, each row is the
+    newest bar on or before that day and says what it is for that day (see
+    row_status); without it, the newest bar read against its market's clock."""
     now = now or _utcnow()
     rows = []
     for name, ticker in group:
-        if cache and ticker in cache:
-            last, prev, asof = cache[ticker]
+        last, prev, asof = pick_bar((cache or {}).get(ticker), day)
+        if last is None:
+            status = None
+        elif day is None:
+            status = bar_status(ticker, asof, now)
         else:
-            last, prev, asof = fetch_quote(ticker)
-        rows.append({"name": name, "ticker": ticker, "last": last, "prev": prev, "asof": asof,
-                     "status": bar_status(ticker, asof, now) if last is not None else None})
+            status = row_status(ticker, asof, now, day)
+        rows.append({"name": name, "ticker": ticker, "last": last, "prev": prev,
+                     "asof": asof, "status": status})
     return rows
 
 
@@ -1356,11 +1427,12 @@ def _day(iso):
     return dt.date.fromisoformat(str(iso)[:10])
 
 
-def crypto_quote_row(name, ticker, nd, closes):
+def crypto_quote_row(name, ticker, nd, closes, day=None):
     """A quote row from daily closes [(date, close), ...] oldest first. `last`
-    is the newest bar (today so far, UTC), `prev` the close before it and
-    `week` the close seven bars back."""
-    closes = [(d, c) for d, c in closes if c is not None]
+    is the newest bar (today so far, UTC), or with `day` the newest one dated
+    on or before that day; `prev` is the close before it and `week` the close
+    seven bars back."""
+    closes = [(d, c) for d, c in closes if c is not None and (day is None or d <= day)]
     row = {"name": name, "ticker": ticker, "nd": nd,
            "last": None, "prev": None, "week": None, "asof": None}
     if closes:
@@ -1372,13 +1444,14 @@ def crypto_quote_row(name, ticker, nd, closes):
     return row
 
 
-def crypto_bar_status(asof, today):
-    """Crypto trades every day, so its newest daily bar should be today's (UTC):
-    "latest" when it is, "old" when Yahoo's newest bar is an earlier day's, in
-    which case the row is marked with that day like an index row."""
-    if asof is None or today is None:
+def crypto_bar_status(asof, day):
+    """Crypto trades every day, so it has a daily bar (UTC) for the recap's
+    day: "latest" when the row's bar is that one, "old" when the newest bar
+    Yahoo has is an earlier day's, in which case the row is marked with that
+    day like an index row."""
+    if asof is None or day is None:
         return None
-    return "latest" if asof >= today else "old"
+    return "latest" if asof >= day else "old"
 
 
 def fetch_crypto_quotes():
@@ -1397,8 +1470,12 @@ def fetch_crypto_quotes():
                 pass  # this ticker is shown as n/a
     except Exception as e:  # noqa: BLE001
         print(f"  ! crypto prices: {e}", file=sys.stderr)
-    return [crypto_quote_row(name, tk, nd, series.get(tk, []))
-            for name, tk, nd in CRYPTO_QUOTES]
+    rows = []
+    for name, tk, nd in CRYPTO_QUOTES:
+        row = crypto_quote_row(name, tk, nd, series.get(tk, []))
+        row["closes"] = series.get(tk, [])      # kept so the row can be re-read for the recap's day
+        rows.append(row)
+    return rows
 
 
 def _series_by_asset(rows, metrics):
@@ -1591,17 +1668,23 @@ def calendar_first_day(now):
     return local.date() + dt.timedelta(days=1) if local.hour >= 16 else local.date()
 
 
-def fetch_crypto_market(session, today=None, now=None):
+def fetch_crypto_market(session, today=None, now=None, day=None):
     """Everything the crypto numbers need, each part independent of the rest.
     The Europe email only carries the price line, so it fetches prices only:
     the on-chain figures update once a day and belong in the US email.
-    `today` is the UTC date the figures are judged against; `now` (the moment
-    of the run) decides where the "Coming up" list starts."""
+    `today` is the UTC date the daily figures are judged against; `now` (the
+    moment of the run) decides where the "Coming up" list starts; `day` is the
+    recap's day, whose bar the prices are taken from (`today` when not given:
+    a recap sent after midnight UTC still shows the prices of its own day)."""
     today = today or _utcnow().date()
+    day = day or today
     cx = {"quotes": _crypto_part("prices", fetch_crypto_quotes) or [],
           "fng": None, "onchain": None, "stable": None, "calendar": None}
     for r in cx["quotes"]:
-        r["status"] = crypto_bar_status(r.get("asof"), today)
+        closes = r.pop("closes", None)
+        if closes:
+            r.update(crypto_quote_row(r["name"], r["ticker"], r.get("nd", 2), closes, day))
+        r["status"] = crypto_bar_status(r.get("asof"), day)
     if session == "us":
         cx["fng"] = _crypto_part("fear & greed", fetch_fng, today)
         cx["onchain"] = _crypto_part("on-chain", fetch_onchain, today)
@@ -1805,41 +1888,52 @@ def _snapshot_gauges(data, session):
 
 
 def top_movers(data, n=3):
-    """Biggest % gainers and losers across all equity indices + commodities
-    (FX and rates excluded — their moves aren't comparable in %)."""
+    """The day's biggest risers and fallers among the equity indices and the
+    commodities (FX and rates excluded — their moves aren't comparable in %).
+
+    Only a rise is a gainer and only a fall a loser, so a list can be shorter
+    than `n` or empty: the three smallest changes were listed as "losers"
+    whatever their sign, and on a day with few rows the same names stood in
+    both lists. A row whose figure is from an earlier day is not one of the
+    day's movers; one that is still trading is, and its name says so."""
     rows = []
     for grp in ("us", "eu", "asia", "commodities"):
         for r in data.get(grp, []):
             if r.get("status") == "old":
-                continue                    # an earlier day's move is not one of today's movers
+                continue                    # an earlier day's move is not one of the day's movers
             ch = pct_change(r["last"], r["prev"])
-            if ch is not None:
-                rows.append((r["name"].split(" (")[0], ch))
-    rows.sort(key=lambda x: x[1])
-    gainers = list(reversed(rows[-n:])) if rows else []
-    losers = rows[:n]
+            if ch is None:
+                continue
+            name, mark = r["name"].split(" (")[0], row_mark(r)
+            rows.append((f"{name} ({mark})" if mark else name, ch))
+    gainers = sorted((x for x in rows if x[1] > 0), key=lambda x: -x[1])[:n]
+    losers = sorted((x for x in rows if x[1] < 0), key=lambda x: x[1])[:n]
     return gainers, losers
 
 
 def snapshot_html(data, session):
+    import html as _html
     gauges = _snapshot_gauges(data, session)
     if not gauges:
         return ""
+    # Escaped: a name holds an ampersand ("S&P 500"), and the Fear & Greed
+    # label is text from someone else's server.
     chips = ' &nbsp;·&nbsp; '.join(
-        f'<b>{name}</b> {val} <span style="color:{color(ch)}">{chs}</span>'
+        f'<b>{_html.escape(name)}</b> {_html.escape(val)} '
+        f'<span style="color:{color(ch)}">{_html.escape(chs)}</span>'
         for name, val, chs, ch in gauges
     )
     gainers, losers = top_movers(data)
 
-    def mv(items, arrow):
-        return ", ".join(f'{arrow} {n} {sign(c)}' for n, c in items)
+    def mv(items, arrow, colour):
+        listed = ", ".join(f'{arrow} {_html.escape(n)} {sign(c)}' for n, c in items)
+        return f'<span style="color:{colour}">{listed}</span>' if items else ""
 
+    sides = [side for side in (mv(gainers, "▲", "#1e8449"), mv(losers, "▼", "#c0392b")) if side]
     movers = ""
-    if gainers or losers:
-        sep = ' &nbsp;·&nbsp; ' if gainers and losers else ""
-        movers = (f'<div style="font-size:13px;margin-top:6px">'
-                  f'<span style="color:#1e8449">{mv(gainers, "▲")}</span>{sep}'
-                  f'<span style="color:#c0392b">{mv(losers, "▼")}</span></div>')
+    if sides:
+        movers = ('<div style="font-size:13px;margin-top:6px">'
+                  + ' &nbsp;·&nbsp; '.join(sides) + '</div>')
     return (f'<div style="background:#f7f8fa;border:1px solid #eee;border-radius:6px;'
             f'padding:10px 12px;margin:0 0 18px;line-height:1.8">'
             f'<div style="font-weight:600;text-transform:uppercase;letter-spacing:.04em;'
@@ -1867,12 +1961,18 @@ def _mark_html(r):
     return f' <span style="color:#999;font-size:12px">· {mark}</span>' if mark else ""
 
 
+def _name_html(r):
+    """A row's name for the HTML, with its mark: "S&P 500" holds an ampersand."""
+    import html as _html
+    return _html.escape(str(r["name"])) + _mark_html(r)
+
+
 def index_table(rows):
     body = ""
     for r in rows:
         ch = pct_change(r["last"], r["prev"])
         body += (
-            f'<tr><td style="padding:5px 0">{r["name"]}{_mark_html(r)}</td>'
+            f'<tr><td style="padding:5px 0">{_name_html(r)}</td>'
             f'<td style="text-align:right">{fmt(r["last"])}</td>'
             f'<td style="text-align:right;color:{color(ch)}">{sign(ch)}</td></tr>'
         )
@@ -1887,7 +1987,7 @@ def rates_table(rows):
     for r in rows:
         ch = bps_change(r["last"], r["prev"])
         body += (
-            f'<tr><td style="padding:5px 0">{r["name"]}{_mark_html(r)}</td>'
+            f'<tr><td style="padding:5px 0">{_name_html(r)}</td>'
             f'<td style="text-align:right">{fmt(r["last"])}%</td>'
             f'<td style="text-align:right;color:{color(ch)}">{sign(ch, " bps", 1)}</td></tr>'
         )
@@ -2192,11 +2292,12 @@ def watch_text(items):
 
 
 # One line under the tables on what the figures are.
-TABLES_NOTE = ("An index figure is a close unless its row says otherwise: \"still trading\" and "
-               "\"just closed\" are the price when this was sent, and a date is the close of "
-               "that day (the market has been shut since). FX, commodities and crypto trade "
-               "around the clock: latest price, with the change since the previous daily bar "
-               "(for crypto, since 00:00 UTC).")
+TABLES_NOTE = ("An index figure is the close of the day in the date line unless its row says "
+               "otherwise: \"still trading\" and \"just closed\" are the price when this was sent, "
+               "and a date is the close of that earlier day (the market had no session since, or "
+               "its figure had not arrived). FX, commodities and crypto trade around the clock: "
+               "their figure is the last price of that day so far, with the change since the "
+               "previous daily bar (for crypto, since 00:00 UTC).")
 
 
 TABLES_NOTE_NO_CLOCK = ("This machine has no time-zone data, so the bot could not tell a close from "
@@ -2230,6 +2331,7 @@ DISCLAIMER = ("For informational/educational purposes only — NOT financial adv
 
 
 def build_html(data, asof_label, session="us"):
+    import html as _html
     h3 = 'margin:0 0 6px;border-bottom:2px solid #eee;padding-bottom:4px'
 
     def sec(title, html):
@@ -2278,7 +2380,7 @@ def build_html(data, asof_label, session="us"):
 
     return f"""<div style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;max-width:640px;color:#1a1a1a;line-height:1.5">
 <h2 style="margin:0 0 2px">{title}</h2>
-<div style="color:#666;font-size:13px;margin-bottom:18px">{asof_label}</div>
+<div style="color:#666;font-size:13px;margin-bottom:18px">{_html.escape(asof_label)}</div>
 {body}
 <div style="font-size:12px;color:#888;border-top:1px solid #eee;padding-top:10px">
 {DISCLAIMER}<br>Auto-generated by market_recap.py. Market data: Yahoo Finance. Headlines: reputable finance RSS
@@ -2402,31 +2504,46 @@ def send_email(subject, text_body, html_body):
     raise SystemExit(f"Email send failed after retries: {last_err}")
 
 
-def date_line(session, data, now):
-    """(the line under the title, the email subject) for this recap.
+def date_line(session, data, now, day=None):
+    """(the line under the title, the email subject) for a recap about `day`
+    (worked out from the rows and the slot when not given).
 
-    The date is the newest bar of the session's home markets, as before. When
-    those markets did not trade on the day of the slot this recap belongs to (a
-    holiday: a US recap went out on Thanksgiving 2026 as if it were a trading
-    day), the date is the slot's own and both lines say the markets were shut;
-    the tables then show the last close with its date."""
+    Both say what the session's home rows are for that day, and no more:
+
+      - no home row has a bar of that day: the home markets were shut (a US
+        recap went out on Thanksgiving 2026 as if it were a trading day); the
+        tables then show the last close with its date;
+      - a home row is still trading (a run by hand in mid-session): that,
+        where "(UK & Europe close)" used to be printed whatever the hour;
+      - the US recap names a European session only when a European row has a
+        bar of that day (on Easter Monday 2027 it would have said "EU + US
+        sessions" with Europe shut).
+    """
     europe = session == "europe"
-    home = data["eu"] if europe else data["us"]
     who = "UK & Europe" if europe else "US"
-    slot_day = latest_slot(session, now).date()
-    bars = [r["asof"] for r in home if r.get("asof")]
-    if bars and max(bars) < slot_day:
-        last = max(bars).strftime("%a, %b %d")
-        label = (slot_day.strftime("%A, %B %d, %Y")
-                 + f" ({who} markets were shut; figures are the close of {last})")
-        name = "Europe & UK Market Recap" if europe else "Market Recap"
-        return label, f"{name} — {slot_day.strftime('%a, %b %d, %Y')} ({who} markets shut)"
-    asof = max(bars) if bars else dt.date.today()
+    name = "Europe & UK Market Recap" if europe else "Market Recap"
+
+    def priced(rows):
+        return [r for r in rows or [] if r.get("last") is not None and r.get("asof")]
+
+    home = priced(data.get("eu") if europe else data.get("us"))
+    if day is None:
+        day = max([latest_slot(session, now).date()] + [r["asof"] for r in home])
+    long, short = day.strftime("%A, %B %d, %Y"), day.strftime("%a, %b %d, %Y")
+    of_day = [r for r in home if r["asof"] == day]
+    if not home:
+        return f"{long} (no {who} index figure came back)", f"{name} — {short}"
+    if not of_day:
+        last = max(r["asof"] for r in home).strftime("%a, %b %d")
+        return (f"{long} ({who} markets were shut; figures are the close of {last})",
+                f"{name} — {short} ({who} markets shut)")
+    if any(r.get("status") == "live" for r in of_day):
+        return f"{long} ({who} markets still trading)", f"{name} — {short} ({who} still trading)"
     if europe:
-        return (asof.strftime("%A, %B %d, %Y") + " (UK & Europe close)",
-                f"Europe & UK Market Recap — {asof.strftime('%a, %b %d, %Y')}")
-    return (asof.strftime("%A, %B %d, %Y") + " (EU + US sessions)",
-            f"Market Recap — {asof.strftime('%a, %b %d, %Y')} (EU + US sessions)")
+        return f"{long} (UK & Europe close)", f"{name} — {short}"
+    europe_too = any(r["asof"] == day for r in priced(data.get("eu")))
+    what = "EU + US sessions" if europe_too else "US session"
+    return f"{long} ({what})", f"{name} — {short} ({what})"
 
 
 # ----------------------------------------------------------------------------
@@ -2461,14 +2578,16 @@ def main():
 
     print("Fetching market data...", file=sys.stderr)
     groups = [US_INDICES, EU_INDICES, ASIA_INDICES, FX, RATES, COMMODITIES]
-    cache = fetch_quotes_batch([t for g in groups for _, t in g])
+    cache = fetch_all_bars([t for g in groups for _, t in g])
+    # The day this recap is about; every row is then read for that day.
+    day = recap_day(args.session, cache, started)
     data = {
-        "us": collect(US_INDICES, cache, started),
-        "eu": collect(EU_INDICES, cache, started),
-        "asia": collect(ASIA_INDICES, cache, started),
-        "fx": collect(FX, cache, started),
-        "rates": collect(RATES, cache, started),
-        "commodities": collect(COMMODITIES, cache, started),
+        "us": collect(US_INDICES, cache, started, day),
+        "eu": collect(EU_INDICES, cache, started, day),
+        "asia": collect(ASIA_INDICES, cache, started, day),
+        "fx": collect(FX, cache, started, day),
+        "rates": collect(RATES, cache, started, day),
+        "commodities": collect(COMMODITIES, cache, started, day),
         "news": fetch_headlines(limit=90),
         "crypto": fetch_crypto_news(),
     }
@@ -2477,7 +2596,7 @@ def main():
     # recap. Anything that fails is simply missing from the email.
     if CRYPTO_MARKET:
         try:
-            data["cx"] = fetch_crypto_market(args.session, started.date(), started)
+            data["cx"] = fetch_crypto_market(args.session, started.date(), started, day)
         except Exception as e:  # noqa: BLE001
             print(f"  ! crypto block skipped: {type(e).__name__}", file=sys.stderr)
 
@@ -2522,7 +2641,7 @@ def main():
         kept.append(h)
     data["news"] = kept
 
-    asof_label, subject = date_line(args.session, data, started)
+    asof_label, subject = date_line(args.session, data, started, day)
 
     # A possible trigger is worth seeing from the inbox list, before opening.
     if watch_flagged(data.get("watch")):

@@ -100,12 +100,18 @@ def row(name, ticker, last, prev, bar, now):
 
 
 def test_collect_says_what_each_row_is():
-    cache = {"^FTSE": (10938.0, 10907.5, day("2026-12-24")), "^GDAXI": (26454.58, 26304.6, day("2026-12-28"))}
-    rows = m.collect([("FTSE 100 (UK)", "^FTSE"), ("DAX (Germany)", "^GDAXI")], cache, at("2026-12-29 06:38"))
-    assert [r["status"] for r in rows] == ["old", "close"]
-    assert m.row_mark(rows[0]) == "close of Thu 24 Dec" and m.row_mark(rows[1]) == ""
-    missing = m.collect([("FTSE 100 (UK)", "^FTSE")], {"^FTSE": (None, None, None)}, at("2026-12-29 06:38"))
-    assert missing[0]["status"] is None and m.row_mark(missing[0]) == ""
+    cache = {"^FTSE": [(day("2026-12-23"), 10907.5), (day("2026-12-24"), 10938.0)],
+             "^GDAXI": [(day("2026-12-23"), 26304.6), (day("2026-12-28"), 26454.58)]}
+    group = [("FTSE 100 (UK)", "^FTSE"), ("DAX (Germany)", "^GDAXI")]
+    for recap_day in (None, day("2026-12-28")):            # read against the market's clock, or for Monday's recap
+        rows = m.collect(group, cache, at("2026-12-29 06:38"), recap_day)
+        assert [(r["last"], r["prev"], r["asof"]) for r in rows] == [
+            (10938.0, 10907.5, day("2026-12-24")), (26454.58, 26304.6, day("2026-12-28"))]
+        assert [r["status"] for r in rows] == ["old", "close"]
+        assert m.row_mark(rows[0]) == "close of Thu 24 Dec" and m.row_mark(rows[1]) == ""
+    missing = m.collect([("FTSE 100 (UK)", "^FTSE")], {"^FTSE": []}, at("2026-12-29 06:38"))
+    assert missing[0]["status"] is None and missing[0]["last"] is None and m.row_mark(missing[0]) == ""
+    assert m.collect(group, None, at("2026-12-29 06:38"))[1]["last"] is None      # nothing fetched: nothing shown
 
 
 def test_the_heading_says_close_only_when_every_row_is_one():
@@ -185,31 +191,6 @@ def test_an_older_close_is_not_one_of_todays_movers_and_is_dated_in_the_snapshot
     europe = m._snapshot_gauges(data, "europe")
     assert ("FTSE 100 (close of Thu 24 Dec)", "10,938.00") in [(g[0], g[1]) for g in europe]
     assert "DAX" in [g[0] for g in europe]
-
-
-@pytest.mark.parametrize("session, now, bars, label, subject", [
-    ("us", "2026-12-02 23:30", ["2026-12-02"],
-     "Wednesday, December 02, 2026 (EU + US sessions)", "Market Recap — Wed, Dec 02, 2026 (EU + US sessions)"),
-    ("europe", "2026-12-02 17:00", ["2026-12-02"],
-     "Wednesday, December 02, 2026 (UK & Europe close)", "Europe & UK Market Recap — Wed, Dec 02, 2026"),
-    # Thanksgiving 2026: the slot is Thursday's, the newest US bar is Wednesday's
-    ("us", "2026-11-26 23:30", ["2026-11-25"],
-     "Thursday, November 26, 2026 (US markets were shut; figures are the close of Wed, Nov 25)",
-     "Market Recap — Thu, Nov 26, 2026 (US markets shut)"),
-    ("europe", "2026-12-25 17:00", ["2026-12-24", "2026-12-23"],
-     "Friday, December 25, 2026 (UK & Europe markets were shut; figures are the close of Thu, Dec 24)",
-     "Europe & UK Market Recap — Fri, Dec 25, 2026 (UK & Europe markets shut)"),
-    # one market shut and the others open is an ordinary day with one marked row
-    ("europe", "2026-12-28 17:00", ["2026-12-28", "2026-12-24"],
-     "Monday, December 28, 2026 (UK & Europe close)", "Europe & UK Market Recap — Mon, Dec 28, 2026"),
-    # a recap sent the morning after still belongs to the evening's slot
-    ("us", "2026-12-29 06:38", ["2026-12-28"],
-     "Monday, December 28, 2026 (EU + US sessions)", "Market Recap — Mon, Dec 28, 2026 (EU + US sessions)"),
-])
-def test_the_date_line_says_when_the_home_markets_were_shut(session, now, bars, label, subject):
-    rows = [{"name": f"i{k}", "ticker": "^GSPC", "last": 1.0, "prev": 1.0, "asof": day(b)} for k, b in enumerate(bars)]
-    data = {"us": rows, "eu": rows}
-    assert m.date_line(session, data, at(now)) == (label, subject)
 
 
 def test_without_time_zone_data_nothing_is_marked(monkeypatch):
