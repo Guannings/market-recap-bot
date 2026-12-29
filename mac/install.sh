@@ -164,6 +164,8 @@ import socket
 import sys
 from email.mime.text import MIMEText
 
+import market_recap as m
+
 sender = os.environ["GMAIL_ADDRESS"]
 to = [x.strip() for x in os.environ.get("RECIPIENTS", sender).split(",") if x.strip()]
 host = socket.gethostname()
@@ -178,7 +180,8 @@ msg["Subject"] = f"Delivery test from the recap bot ({host})"
 msg["From"] = sender
 msg["To"] = ", ".join(to)
 try:
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as server:
+    # The bot's own TLS settings: the server's certificate is checked before the login.
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30, context=m.gmail_tls()) as server:
         server.login(sender, os.environ["GMAIL_APP_PASSWORD"])
         server.sendmail(sender, to, msg.as_string())
 except Exception as e:  # noqa: BLE001

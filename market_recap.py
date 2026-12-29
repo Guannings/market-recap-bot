@@ -2211,6 +2211,15 @@ def build_text(data, asof_label, session="us"):
 # ----------------------------------------------------------------------------
 # Email
 # ----------------------------------------------------------------------------
+def gmail_tls():
+    """The TLS settings for the Gmail login: check the server's certificate and
+    its name. Without a `context`, smtplib.SMTP_SSL checks neither (Python uses
+    an unverified one for it), and the address and app password would go to
+    whoever answers on that port."""
+    import ssl
+    return ssl.create_default_context()
+
+
 def send_email(subject, text_body, html_body):
     sender = os.environ.get("GMAIL_ADDRESS")
     app_pw = os.environ.get("GMAIL_APP_PASSWORD")
@@ -2230,7 +2239,7 @@ def send_email(subject, text_body, html_body):
     last_err = None
     for attempt in range(1, 4):  # retry transient SMTP/network failures
         try:
-            with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as server:
+            with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30, context=gmail_tls()) as server:
                 server.login(sender, app_pw)
                 server.sendmail(sender, to_list, msg.as_string())
             print(f"Sent to: {', '.join(to_list)}")

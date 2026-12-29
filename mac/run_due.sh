@@ -91,7 +91,8 @@ msg = MIMEText(body, "plain", "utf-8")
 msg["Subject"] = "⚠️ Market Recap FAILED — check the Mac"
 msg["From"] = sender
 msg["To"] = ", ".join(to)
-with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as server:
+# The bot's own TLS settings: the server's certificate is checked before the login.
+with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30, context=m.gmail_tls()) as server:
     server.login(sender, password)
     server.sendmail(sender, to, msg.as_string())
 PYEOF
