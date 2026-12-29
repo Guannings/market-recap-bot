@@ -72,7 +72,9 @@ Source policy is hard-coded: **no China-based outlets, no X/Twitter as a source,
 no Grok/xAI-generated content, no content farms.** (News *about* companies such as
 Tesla or SpaceX is allowed.) The policy looks at who published a story (the site in
 its link and the publisher its feed names), not at its headline: a story from an
-allowed outlet that mentions a blocked one is kept.
+allowed outlet that mentions a blocked one is kept. A link that only wraps a
+blocked site (a redirect, an AMP or archived copy) is read through to that site,
+and any site under `.cn` counts as China-based.
 
 > [!IMPORTANT]
 > **Not financial advice.** Informational/educational use only — see the full
@@ -329,14 +331,21 @@ $$\Delta_{\text{bps}} = \left(y - y_{\text{prev}}\right) \times 100$$
 - Add or remove news feeds in `NEWS_FEEDS`.
 - Block more sources: put a **domain** in `BLOCKED_DOMAINS` (matched on the
   hostname boundary, so `t.co` does not also block `decrypt.co` or `ft.com`), a
-  publisher **name** in `BLOCKED_SOURCE_SUBSTRINGS` (looked for in the site name
-  of a link and in the publisher a feed gives) and a **section of a site** in
+  whole country ending in `BLOCKED_HOST_ENDINGS`, a publisher's name **as its
+  site writes it** in `BLOCKED_SOURCE_SUBSTRINGS` (`globaltimes`), its name **in
+  words** in `BLOCKED_PUBLISHER_NAMES` (`global times`, matched as whole words in
+  the publisher a feed gives) and a **section of a site** in
   `BLOCKED_PATH_PARTS`.
   Extend `JUNK_PATTERNS` / `NOISE_PATTERNS` to drop more low-value headline
   templates.
 - Region and company keywords (`GLOBAL_KEYWORDS`, `REGION_KEYWORDS`,
   `COMPANY_REGION`) match **whole words**, so add plurals and adjectives
-  explicitly (`"pound", "pounds"`).
+  explicitly (`"pound", "pounds"`). A word that is also an ordinary word or
+  another name goes in `REGION_PATTERNS`, in the one reading that is meant
+  ("China" with a capital, not a china shop; "yuan" the currency, not a
+  surname). China, Taiwan & India takes only the stories nothing else placed:
+  one that also names the US, Europe or a company from there stays under that
+  region, as it did before.
 - Encryption Watch: feeds are in `WATCH_OFFICIAL_FEEDS` / `WATCH_EXPERT_FEEDS`,
   the gates in the `WATCH_*` term lists, the per-kind caps in `WATCH_CAPS`.
   Switch the whole section off with `ENCRYPTION_WATCH=0` — as an environment

@@ -40,8 +40,10 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
 # ----------------------------------------------------------------------------
-# Source policy: block these substrings in any news link/publisher.
-# (China-based outlets, Musk-firm services, common content farms.)
+# Source policy: who may not be the SOURCE of a story (China-based outlets,
+# Musk-firm services, common content farms). It is applied to the site a
+# story's link is on and to the publisher its feed names, never to the words of
+# a headline: see _blocked().
 # ----------------------------------------------------------------------------
 # Domains are matched on a hostname boundary, NOT as raw substrings: "t.co" must
 # block t.co links without also blocking decrypt.co, ft.com or microsoft.com,
@@ -51,14 +53,20 @@ BLOCKED_DOMAINS = [
     "x.com", "twitter.com", "t.co", "xai.com", "x.ai",
     # China-based outlets
     "people.com.cn", "scmp.com", "sina.com", "sina.com.cn", "sina.cn",
-    "163.com", "qq.com",
+    "163.com", "qq.com", "cctv.com", "sohu.com", "huanqiu.com", "chinanews.com",
+    "thestandard.com.hk",
     # content farms / low-quality aggregators
-    "msn.com", "fool.com", "u.today", "watcher.guru", "crypto.news",
+    "msn.com", "fool.com", "fool.co.uk", "u.today", "watcher.guru", "crypto.news",
 ]
+# Whole country endings. A site under .cn is based in mainland China whatever
+# it is called: Xinhua's own english.news.cn, en.people.cn, ecns.cn,
+# china.org.cn and shine.cn all passed a list of names.
+BLOCKED_HOST_ENDINGS = [".cn"]
 
-# Publisher names: plain substring match (they are distinctive enough not to
-# collide with other hosts), looked for in the site name of a link and in the
-# publisher a feed gives for a story. Not in headlines: see _blocked().
+# Publisher names as sites write them: plain substring match (they are
+# distinctive enough not to collide with other hosts), looked for in the site
+# name of a link and in the publisher a feed gives for a story. Not in
+# headlines.
 BLOCKED_SOURCE_SUBSTRINGS = [
     # Elon's AI
     "grok",
@@ -75,9 +83,24 @@ BLOCKED_SOURCE_SUBSTRINGS = [
     "coingape", "cryptonews", "coinpedia",
 ]
 
+# Publisher names as a feed writes them, in words ("Global Times", "MSN
+# Money"), matched as whole words of the publisher's name: as a substring "msn"
+# would also be MSNBC, and the names above, written without spaces, never
+# matched a name written with them. (Running the words together to compare
+# would be worse: "Crypto News" in CoinDesk's feed title becomes "cryptonews".)
+BLOCKED_PUBLISHER_NAMES = [
+    "x", "twitter", "xai",
+    "south china morning post", "scmp", "global times", "china daily",
+    "peoples daily", "sina", "sohu", "cctv",
+    "msn", "motley fool", "24 7 wall st", "simply wall st", "insider monkey",
+    "daily hodl", "u today", "watcher guru",
+]
+
 # Opinion and commentary sections (not market news reporting), by the part of
-# the address after the site's name.
-BLOCKED_PATH_PARTS = ["commentisfree", "/opinion/", "/opinion-", "/columnists/"]
+# the address after the site's name. ("-op-ed." is how CNBC ends the address
+# of an op-ed, which sits in its news sections: one was in the news on 29
+# December 2026. With its full stop, so that "co-op-edges-higher" is not one.)
+BLOCKED_PATH_PARTS = ["commentisfree", "/opinion/", "/opinion-", "/columnists/", "-op-ed.", "-op-ed/"]
 
 # ----------------------------------------------------------------------------
 # What to pull. Yahoo Finance tickers.
@@ -525,27 +548,57 @@ def _domain_pattern(domains):
 _BLOCKED_DOMAIN_RE = _domain_pattern(BLOCKED_DOMAINS)
 
 
+def _blocked_host(host: str) -> bool:
+    """A site's name (lower case) is a blocked source's."""
+    host = host.strip(".")
+    return (any(b in host for b in BLOCKED_SOURCE_SUBSTRINGS)
+            or bool(_BLOCKED_DOMAIN_RE.search(host))
+            or any(host.endswith(end) for end in BLOCKED_HOST_ENDINGS))
+
+
+def _hosts_in_link(link: str):
+    """The site a link is on, and any site it only wraps: the target of a
+    redirect ("...?url=https://x.com/..."), an archived copy
+    ("web.archive.org/web/2026/https://www.globaltimes.cn/...") or an AMP copy
+    ("google.com/amp/s/www.scmp.com/..."). Reading the first name alone let a
+    blocked site through inside the rest of the link. Raises ValueError for an
+    address that cannot be read."""
+    from urllib.parse import unquote, urlsplit
+    parts = urlsplit(link)
+    hosts = [parts.hostname or ""]
+    rest = unquote(unquote(link[len(parts.scheme) + 3 + len(parts.netloc):]))
+    # a whole address inside the address ...
+    hosts += re.findall(r"https?://([a-z0-9.-]+)", rest)
+    # ... and Google's AMP form, which leaves the "https://" out
+    hosts += re.findall(r"/amp/(?:s/)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)(?=/|$)", parts.path)
+    return hosts
+
+
 def _blocked(text: str) -> bool:
     """True when `text`, a story's link or its publisher's name, is a blocked source.
 
-    In a link the publishers are looked for in the site's name only, and the
-    opinion sections in what follows it. The words of a headline end up in a
-    link ("cnbc.com/2026/12/01/china-caixin-pmi-beats-forecasts.html"), and a
-    story that names a blocked outlet is not a story from it."""
+    In a link the publishers are looked for in the names of the sites it leads
+    to, and the opinion sections in what follows the first. The words of a
+    headline end up in a link ("cnbc.com/2026/12/01/china-caixin-pmi-beats-
+    forecasts.html"), and a story that names a blocked outlet is not a story
+    from it."""
     t = (text or "").lower()
     if "://" in t:
         from urllib.parse import urlsplit
         try:
-            parts = urlsplit(t)
-            host, path = parts.netloc, parts.path
+            hosts, path = _hosts_in_link(t), urlsplit(t).path
         except ValueError:                  # not an address anyone could open
             return True
-        return (any(b in host for b in BLOCKED_SOURCE_SUBSTRINGS)
-                or bool(_BLOCKED_DOMAIN_RE.search(host))
-                or any(b in path for b in BLOCKED_PATH_PARTS))
+        return any(_blocked_host(h) for h in hosts) or any(b in path for b in BLOCKED_PATH_PARTS)
+    # A publisher's name as a feed gives it: "South China Morning Post",
+    # "The Motley Fool", "People's Daily", "MSN".
+    words = " " + " ".join(re.findall(r"[a-z0-9]+", t.replace("'", "").replace("’", ""))) + " "
+    if any(f" {name} " in words for name in BLOCKED_PUBLISHER_NAMES):
+        return True
     if any(b in t for b in BLOCKED_SOURCE_SUBSTRINGS + BLOCKED_PATH_PARTS):
         return True
-    return bool(_BLOCKED_DOMAIN_RE.search(t))
+    return bool(_BLOCKED_DOMAIN_RE.search(t)) or any(
+        word.strip(".,;:()").endswith(end) for word in t.split() for end in BLOCKED_HOST_ENDINGS)
 
 
 # ----------------------------------------------------------------------------
@@ -848,18 +901,41 @@ REGION_KEYWORDS = {
     "Australia": ["australia", "australian", "asx", "sydney"],
     # These three had no bucket, so a story about them was filed under the home
     # region of whichever feed carried it (a BBC story on China's exports came
-    # out under "United Kingdom").
-    "China, Taiwan & India": ["china", "chinese", "beijing", "shanghai", "shenzhen",
-                              "hong kong", "yuan", "renminbi", "pboc", "hang seng",
+    # out under "United Kingdom"). Words of theirs that are also ordinary words
+    # or other names are in REGION_PATTERNS below, not here.
+    "China, Taiwan & India": ["chinese", "beijing", "shanghai", "shenzhen",
+                              "hong kong", "renminbi", "pboc", "hang seng",
                               "taiwan", "taiwanese", "taipei", "taiex",
-                              "india", "indian", "indians", "mumbai", "new delhi",
-                              "rupee", "rupees", "nifty", "sensex", "rbi"],
+                              "india", "mumbai", "new delhi", "nifty 50",
+                              "nse nifty", "sensex", "reserve bank of india"],
     "Middle East": ["iran", "iranian", "israel", "israeli", "saudi", "gulf",
                     "hormuz", "tehran", "opec+"],
 }
 
 # "US" / "U.S." / "USA" as written in headlines — uppercase only.
 _US_RE = re.compile(r"(?<![A-Za-z])(?:USA|U\.S\.A\.|U\.S\.|US)(?![A-Za-z])")
+
+# Region words that are also ordinary words or other names, matched on the
+# headline AS WRITTEN, each in the one reading that is meant. As plain lower-
+# case keywords they filed "Royal Stafford china firm collapses", "Zoom boss
+# Eric Yuan ...", "Indian tribes win Supreme Court ruling", "Pakistani rupee
+# hits record low", "A nifty trick to cut your tax bill" and "Burger King owner
+# RBI ..." (Restaurant Brands; "rbi" and a bare "nifty" are no longer keywords)
+# under China, Taiwan & India.
+REGION_PATTERNS = {
+    "China, Taiwan & India": [
+        # the country, written with a capital: not a china shop or a china firm
+        re.compile(r"\bChina\b"),
+        # the currency, in lower case or as the headline's first word: not a surname
+        re.compile(r"\byuan\b|^Yuan\b"),
+        # of India: not American Indian tribes, the Indian Ocean, Indian Wells
+        re.compile(r"(?<!American )\bIndians?\b"
+                   r"(?! (?i:tribes?|tribal|reservations?|country|nations?|ocean|wells|casinos?)\b)"),
+        # India's rupee: not Pakistan's, Sri Lanka's, Nepal's or Mauritius's
+        re.compile(r"(?<!Pakistani )(?<!Pakistan's )(?<!Lankan )(?<!Nepalese )(?<!Nepali )(?<!Mauritian )"
+                   r"\b[Rr]upees?\b"),
+    ],
+}
 
 REGION_ORDER = ["Global", "United States", "United Kingdom", "Europe",
                 "Japan & Korea", "China, Taiwan & India", "Middle East",
@@ -903,9 +979,10 @@ COMPANY_REGION = {
                        "panasonic", "samsung", "hyundai", "kia", "sk hynix", "lg"],
     "Australia": ["bhp", "fortescue", "qantas", "commonwealth bank", "woolworths",
                   "westpac"],
+    # ("Reliance" alone is also the first word of "Reliance on imported gas ...")
     "China, Taiwan & India": ["tsmc", "foxconn", "mediatek", "alibaba", "tencent",
-                              "byd", "huawei", "xiaomi", "reliance", "infosys",
-                              "adani"],
+                              "byd", "huawei", "xiaomi", "reliance industries",
+                              "reliance jio", "reliance retail", "infosys", "adani"],
     "Middle East": ["aramco"],
 }
 
@@ -913,16 +990,33 @@ COMPANY_REGION = {
 # Real equity markets. Middle East is a secondary (oil/geopolitics) tag: a story
 # about the ECB that also mentions Iran should stay European, not become "Global".
 PRIMARY_REGIONS = {"United States", "United Kingdom", "Europe",
-                   "Japan & Korea", "Australia", "China, Taiwan & India"}
+                   "Japan & Korea", "Australia"}
+
+# A region that takes only the stories nothing else placed. China, Taiwan and
+# India had no bucket, so a story about them alone was filed under the home
+# region of whichever feed carried it. Every other story stays where it was:
+# "US and China agree a tariff truce" under United States, "Apple shifts
+# iPhone production to India" under United States (the company's home), "EU
+# imposes tariffs on Chinese cars" under Europe. Counted like the markets
+# above, this region turned such stories into "Global" or took them itself;
+# both emails show those, the Europe one first, so the US email lost its own
+# stories on a US-China day (ten headlines: none left under United States,
+# where all ten had been).
+LAST_RESORT_REGION = "China, Taiwan & India"
+
+
+def _region_words_hit(region, title, t):
+    return (_word_hit(t, REGION_KEYWORDS[region])
+            or (region == "United States" and bool(_US_RE.search(title)))
+            or any(p.search(title) for p in REGION_PATTERNS.get(region, ())))
 
 
 def classify_region(title: str) -> str:
     t = title.lower()
     if _word_hit(t, GLOBAL_KEYWORDS):
         return "Global"
-    matched = [region for region, kws in REGION_KEYWORDS.items()
-               if _word_hit(t, kws)
-               or (region == "United States" and _US_RE.search(title))]
+    matched = [region for region in REGION_KEYWORDS
+               if region != LAST_RESORT_REGION and _region_words_hit(region, title, t)]
     primary = [r for r in matched if r in PRIMARY_REGIONS]
     if len(primary) == 1:         # one real market (+ maybe Middle East context)
         return primary[0]
@@ -932,8 +1026,12 @@ def classify_region(title: str) -> str:
         return matched[0]
     # No country named: fall back to the home region of any company mentioned.
     for region, firms in COMPANY_REGION.items():
-        if _name_hit(title, firms):
+        if region != LAST_RESORT_REGION and _name_hit(title, firms):
             return region
+    # Nothing placed it. China, Taiwan or India, by name or by one of their firms?
+    if (_region_words_hit(LAST_RESORT_REGION, title, t)
+            or _name_hit(title, COMPANY_REGION.get(LAST_RESORT_REGION, ()))):
+        return LAST_RESORT_REGION
     return "Other"
 
 
@@ -1134,9 +1232,12 @@ CRYPTO_MAX_AGE_HOURS = 72
 
 def _key(h):
     # Global de-dup key (not session-qualified): a story shown in the EU email is
-    # suppressed in the US email so the two don't repeat. Region scoping (below)
-    # is what keeps the US email from being starved — US stories are never in the
-    # EU email to begin with, so global de-dup can't drain them.
+    # suppressed in the US email so the two don't repeat. Region scoping (in
+    # main) is what keeps the US email from being starved: a story filed under
+    # United States is never in the EU email to begin with. What both emails
+    # may show (Global, Middle East, China, Taiwan & India) the EU email, sent
+    # first, does take; see LAST_RESORT_REGION for why a US-China story is
+    # not one of those.
     return h.get("link") or h.get("title", "")
 
 

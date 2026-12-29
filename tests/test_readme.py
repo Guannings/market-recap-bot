@@ -155,6 +155,7 @@ def test_the_notices_and_the_files_named_exist():
         assert f"bash mac/{name}" in README
     assert "python schedule_record/schedule_record.py" in README
     for name in ("MARKET_CLOSE", "BLOCKED_DOMAINS", "BLOCKED_SOURCE_SUBSTRINGS", "BLOCKED_PATH_PARTS", "MAX_LATE_HOURS",
+                 "BLOCKED_HOST_ENDINGS", "BLOCKED_PUBLISHER_NAMES", "REGION_PATTERNS", "REGION_KEYWORDS", "COMPANY_REGION",
                  "MAX_ATTEMPTS_PER_SLOT", "SESSION_SLOTS_UTC", "SNAPSHOT_GAUGES", "CRYPTO_KIND_CAPS", "ONCHAIN_METRICS"):
         assert f"`{name}`" in README and hasattr(m, name), name
     # the Mac scripts' own name for the job and for the state address, as the README gives them
