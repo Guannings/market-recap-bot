@@ -40,6 +40,9 @@ class MailRecorder:
 
     calls: list = []
     fail_first = 0
+    refuse: dict = {}           # what sendmail() answers: the recipients the server would not take
+    quit_error = None           # raised by quit(), after the message has been taken
+    quits = 0
 
     def __init__(self, host, port, timeout=None, context=None):
         type(self).calls.append(("connect", host, port, timeout, context))
@@ -50,6 +53,7 @@ class MailRecorder:
         return self
 
     def __exit__(self, *exc):
+        self.quit()
         return False
 
     def login(self, user, password):
@@ -57,6 +61,12 @@ class MailRecorder:
 
     def sendmail(self, sender, to, text):
         type(self).calls.append(("sendmail", sender, tuple(to), text))
+        return dict(type(self).refuse)
+
+    def quit(self):
+        type(self).quits += 1
+        if type(self).quit_error is not None:
+            raise type(self).quit_error
 
 
 @pytest.fixture
@@ -65,6 +75,7 @@ def recorder(monkeypatch):
     import time
 
     MailRecorder.calls, MailRecorder.fail_first = [], 0
+    MailRecorder.refuse, MailRecorder.quit_error, MailRecorder.quits = {}, None, 0
     monkeypatch.setattr(m.smtplib, "SMTP_SSL", MailRecorder)
     monkeypatch.setenv("GMAIL_ADDRESS", "bot@example.test")
     monkeypatch.setenv("GMAIL_APP_PASSWORD", "not-a-real-password")

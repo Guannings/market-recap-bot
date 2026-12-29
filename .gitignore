@@ -10,3 +10,6 @@ __pycache__/
 recap.log
 out.html
 .venv/
+
+# A state file being written (it is renamed into place when complete)
+*.tmp

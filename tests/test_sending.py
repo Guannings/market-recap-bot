@@ -112,3 +112,43 @@ def test_a_refusal_that_names_an_address_is_printed_without_it(recorder, capsys,
     assert "@" not in printed and "example.test" not in printed
     assert printed.count("<address>") >= 4 and "550" in printed          # what went wrong is still there
     assert m._no_addresses("to a.b+c@mail.example.co.uk and x_y@z.io now") == "to <address> and <address> now"
+
+
+def test_a_message_gmail_has_taken_is_sent_whatever_the_goodbye_brings(recorder, capsys):
+    """Leaving the `with` block sends QUIT, and a reply other than 221 raised: the send counted as
+    failed and was made again. A stand-in that answered 421 took the message three times."""
+    import smtplib
+
+    recorder.quit_error = smtplib.SMTPResponseException(421, b"4.7.0 try again later")
+    m.send_email("s", "t", "<p>h</p>")
+    assert [c[0] for c in recorder.calls] == ["connect", "login", "sendmail"] and recorder.quits == 1
+    assert capsys.readouterr().out == "Sent to 2 recipients.\n"
+
+
+def test_the_connection_is_closed_after_a_failed_attempt_too(recorder, monkeypatch):
+    def refuse_login(self, user, password):
+        raise OSError("no")
+
+    monkeypatch.setattr(recorder, "login", refuse_login)
+    with pytest.raises(SystemExit, match="Email send failed after retries"):
+        m.send_email("s", "t", "<p>h</p>")
+    assert recorder.quits == 3
+
+
+def test_recipients_the_server_would_not_take_are_counted_not_named(recorder, capsys):
+    recorder.refuse = {"two@example.test": (550, b"5.1.1 no such user")}
+    m.send_email("s", "t", "<p>h</p>")
+    out = capsys.readouterr()
+    assert out.out == "Sent to 1 recipient.\n" and out.err == "  ! 1 of 2 recipients were refused\n"
+    assert "@" not in out.out + out.err
+
+
+@pytest.mark.parametrize("address", [
+    "one@example.test", "o'brien@example.org", '"john doe"@example.org', "user@[192.0.2.7]", "jörg@exämple.de",
+    "someone@localhost", "a.b+c@mail.example.co.uk", "<x_y@z.io>",
+])
+def test_no_form_of_address_survives_in_a_printed_error(address):
+    printed = m._no_addresses(f"550 5.1.1 mailbox {address} does not exist; relay for {address}, denied")
+    assert "@" not in printed and "550 5.1.1 mailbox" in printed and "denied" in printed
+    for piece in ("example", "localhost", "192.0.2.7", "exämple", "z.io"):
+        assert piece not in printed

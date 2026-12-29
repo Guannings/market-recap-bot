@@ -155,9 +155,9 @@ arrive after a slot sends that recap, once — the slot is recorded in
 anything.
 
 - A recap is still sent if the poll is late, up to `MAX_LATE_HOURS` (Europe 6h,
-  US 10h); past that it is skipped rather than sent stale. A bot with no record of
-  any earlier send only sends a slot less than 2 hours old, so switching it on
-  mid-day does not fire an old recap.
+  US 10h); past that it is skipped rather than sent stale. A bot that is being
+  switched on (no send on record, or none in the last 4 days) only sends a slot
+  less than 2 hours old, so turning it on mid-day does not fire an old recap.
 - A slot whose send keeps failing is retried on the next poll, then given up
   (`MAX_ATTEMPTS_PER_SLOT`), so a bad day produces two alerts, not twenty.
 - Change the times in `SESSION_SLOTS_UTC` (UTC) in `market_recap.py`; the cron
@@ -165,8 +165,13 @@ anything.
 - Polling cannot beat GitHub entirely: if GitHub starts *no* run for an hour,
   the recap is an hour late. For exact timing, trigger the workflow from outside
   (`workflow_dispatch` with `session=us|europe`, e.g. `gh workflow run recap.yml
-  -f session=us` from any real scheduler); a manual run marks its slot as sent,
-  so the polls will not repeat it.
+  -f session=us` from any real scheduler); a run from 10 minutes before a slot
+  onwards counts as that slot's send, so the polls will not repeat it.
+- The record of what was sent lives in the repository (`.last_sent.json`,
+  `.sent_news.json`), and the workflow pushes it to `main`. Each attempt is
+  counted and pushed *before* anything is sent. If the repository refuses that
+  push (a branch protected against it), nothing is sent and every poll fails
+  with an alert while a slot is due: allow the push, or leave the workflow off.
 
 A keepalive step makes a tiny commit if the repo goes ~45 days without activity,
 which stops GitHub from auto-disabling scheduled workflows after 60 days idle.
@@ -238,6 +243,10 @@ bash mac/uninstall.sh    # stop sending from this Mac
   email, one more round 30 minutes later, then that slot is dropped.
 - The Mac must stay on, plugged in, logged in, lid open. Asleep or closed, the
   recap goes out on wake if it is still inside `MAX_LATE_HOURS`.
+- If the bot cannot write its record of what it has sent (a full disk, changed
+  permissions on its folder), it sends nothing: a recap it cannot record would
+  stay due and go out again every minute. You get one alert, and the Mac looks
+  again 12 hours later.
 - Log: `~/Library/Logs/market-recap-bot.log` on that Mac.
 - Nothing watches the Mac itself. If it is switched off, or asleep past the
   limit, no recap is sent and no alert either: the alert email comes from the
@@ -379,6 +388,9 @@ before the live `--dry-run` smoke tests.
   require: "This product uses the FRED® API but is not endorsed or certified by
   the Federal Reserve Bank of St. Louis."
 - The script never sends if `GMAIL_ADDRESS` / `GMAIL_APP_PASSWORD` are missing.
+  With `RECIPIENTS` unset or empty the recap goes to `GMAIL_ADDRESS` alone.
+- The two record files are replaced whole (written beside the old one, then
+  renamed), so a run that is cut short cannot leave an empty record.
 - The Gmail login is made over a connection that checks the server's certificate
   (Python's `smtplib.SMTP_SSL` checks nothing unless it is given a context).
 - A run prints how many recipients a recap went to, never an address: on GitHub

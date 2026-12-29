@@ -68,14 +68,19 @@ def test_the_times_and_limits_are_the_codes():
     assert m.SESSION_SLOTS_UTC == {"europe": (17, 0), "us": (23, 30)}
     assert "after `23:30 UTC` Mon–Fri" in FLAT and "after `17:00 UTC` Mon–Fri" in FLAT
     assert f"(Europe {m.MAX_LATE_HOURS['europe']}h, US {m.MAX_LATE_HOURS['us']}h)" in FLAT
-    assert f"only sends a slot less than {m.BOOTSTRAP_LATE_HOURS} hours old" in FLAT
+    assert (f"(no send on record, or none in the last {m.FRESH_START_DAYS} days) only sends a slot less than "
+            f"{m.BOOTSTRAP_LATE_HOURS} hours old") in FLAT
+    assert f"a run from {m.EARLY_SEND_MINUTES} minutes before a slot onwards counts as that slot's send" in FLAT
     assert f"the bell was less than {m.CLOSE_GRACE_MINUTES} minutes ago" in FLAT
     assert f"dropped when more than {m.ONCHAIN_MAX_AGE_DAYS} days old" in FLAT
     assert m.FNG_MAX_AGE_DAYS == 1 and "only if it is today's or yesterday's" in FLAT
     assert f"due in the next {m.CALENDAR_DAYS} days" in FLAT
     # the Mac job: two rounds of three attempts, half an hour apart
     run_due = (ROOT / "mac" / "run_due.sh").read_text(encoding="utf-8")
-    assert m.MAX_ATTEMPTS_PER_SLOT == 6 and "COOLDOWN_SECONDS=1800" in run_due and 'while [ "$TRY" -lt 3 ]' in run_due
+    assert m.MAX_ATTEMPTS_PER_SLOT == 6 and "\nCOOLDOWN_SECONDS=1800\n" in run_due and 'while [ "$TRY" -lt 3 ]' in run_due
+    # and after a run that could not write its record, one alert and twelve hours
+    assert "\nLONG_COOLDOWN_SECONDS=43200\n" in run_due and "the Mac looks again 12 hours later" in FLAT
+    assert 43200 > max(m.MAX_LATE_HOURS.values()) * 3600
     assert "Three failed attempts: you get an alert email, one more round 30 minutes later, then that slot is dropped." in FLAT
     # the workflow's polling lines
     workflow = (ROOT / ".github" / "workflows" / "recap.yml").read_text(encoding="utf-8")

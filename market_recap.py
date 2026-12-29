@@ -734,7 +734,7 @@ def recap_day(session, cache, now):
     one (a run by hand while the next session is under way)."""
     home = EU_INDICES if session == "europe" else US_INDICES
     days = [cache[t][-1][0] for _, t in home if cache.get(t)]
-    return max([latest_slot(session, now).date()] + days)
+    return max([slot_of_a_send(session, now).date()] + days)
 
 
 def row_status(ticker, asof, now, day):
@@ -1152,13 +1152,36 @@ def load_sent(window_hours=SENT_WINDOW_HOURS):
     return {k: v for k, v in data.items() if isinstance(v, (int, float)) and v >= cutoff}
 
 
-def save_sent(sent):
+def _write_json(path, obj, indent, newline=False):
+    """Write a state file whole or not at all: into a temporary file beside it,
+    which then takes its place. Writing in place emptied the file first, so a
+    save cut short left an empty record, and an empty record reads as "no
+    history". Raises OSError when the file cannot be written; what that means
+    is the caller's to decide (see main)."""
     import json
+    import tempfile
+    folder = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=folder)
     try:
-        with open(STATE_PATH, "w") as f:
-            json.dump(sent, f, indent=0)
-    except Exception as e:  # noqa: BLE001
-        print(f"  ! could not save sent-state: {e}", file=sys.stderr)
+        with os.fdopen(fd, "w") as f:
+            json.dump(obj, f, indent=indent)
+            if newline:
+                f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)              # mkstemp makes it private; these files hold no secret
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def save_sent(sent):
+    """Raises OSError when the file cannot be written."""
+    _write_json(STATE_PATH, sent, 0)
 
 
 def drop_seen(items, sent):
@@ -1180,9 +1203,24 @@ SESSION_SLOTS_UTC = {"europe": (17, 0), "us": (23, 30)}
 # Past this many hours a recap is not worth sending: Europe's is overtaken by
 # the US one 6.5h later, and a US recap that late is yesterday's news.
 MAX_LATE_HOURS = {"europe": 6, "us": 10}
-# With no record of any earlier send (first deploy), only a slot this fresh
-# counts, so switching the scheduler on mid-day does not fire an old recap.
+# A bot that is being switched on only sends a slot this fresh, so that turning
+# it on mid-day does not fire an old recap. "Being switched on" is: no send on
+# record, or none in the last FRESH_START_DAYS. (A record always exists in a
+# clone of this repository, and a first install on a Mac downloads it, so "no
+# record at all" alone never applied to either. Four days is longer than the
+# gap a running bot ever has: Friday's US slot to Monday's Europe slot is 65.5
+# hours.)
 BOOTSTRAP_LATE_HOURS = 2
+FRESH_START_DAYS = 4
+# A send up to this many minutes before a slot counts as that slot's own: an
+# outside scheduler firing a few seconds early, or a run by hand just before
+# the time, was recorded against the slot before and followed by a second send.
+EARLY_SEND_MINUTES = 10
+# How a run that was meant to send ends, for the job that started it (the
+# workflow, mac/run_due.sh). 0 is "sent and recorded"; 1 is any other failure,
+# worth another try. After these two another try is wrong:
+EXIT_NOT_SENT_NO_RECORD = 3     # the record cannot be written, so nothing was sent
+EXIT_SENT_NOT_RECORDED = 4      # the recap went out and could not be recorded
 # A slot that keeps failing is abandoned after this many script attempts (the
 # workflow tries 3 times per run, so 6 = two runs), instead of re-failing and
 # re-alerting on every poll until the slot expires.
@@ -1204,6 +1242,12 @@ def latest_slot(session, now):
         if slot <= now and slot.weekday() < 5:
             return slot
     raise ValueError("no slot in the last week")  # unreachable: 5 weekdays in 8 days
+
+
+def slot_of_a_send(session, now):
+    """The slot a recap made at `now` belongs to: the latest one at or before
+    `now`, or the coming one when it is at most EARLY_SEND_MINUTES away."""
+    return latest_slot(session, now + dt.timedelta(minutes=EARLY_SEND_MINUTES))
 
 
 def load_last_sent():
@@ -1229,16 +1273,11 @@ def load_last_sent():
 
 
 def save_last_sent(state):
-    import json
+    """Raises OSError when the file cannot be written."""
     raw = {"sent": {s: t.isoformat() for s, t in sorted(state["sent"].items())},
            "attempts": {s: {"slot": t.isoformat(), "n": n}
                         for s, (t, n) in sorted(state["attempts"].items())}}
-    try:
-        with open(LAST_SENT_PATH, "w") as f:
-            json.dump(raw, f, indent=1)
-            f.write("\n")
-    except Exception as e:  # noqa: BLE001
-        print(f"  ! could not save last-sent state: {e}", file=sys.stderr)
+    _write_json(LAST_SENT_PATH, raw, 1, newline=True)
 
 
 def due_sessions(now, state):
@@ -1251,10 +1290,12 @@ def due_sessions(now, state):
         prev = state["sent"].get(session)
         if prev is not None and prev >= slot:
             continue                                  # already sent
-        # The short first-run window is for a bot with no history at all. It was
-        # applied per session: a record holding only a US send left the Europe
-        # recap 2 hours where it should have had 6, and a late one was dropped.
-        limit = MAX_LATE_HOURS[session] if state["sent"] else BOOTSTRAP_LATE_HOURS
+        # The short window is for a bot that is being switched on, whatever the
+        # session. It was applied per session: a record holding only a US send
+        # left the Europe recap 2 hours where it should have had 6.
+        newest = max(state["sent"].values(), default=None)
+        fresh_start = newest is None or now - newest > dt.timedelta(days=FRESH_START_DAYS)
+        limit = BOOTSTRAP_LATE_HOURS if fresh_start else MAX_LATE_HOURS[session]
         if late_h > limit:
             continue                                  # too old to be worth sending
         a_slot, a_n = state["attempts"].get(session, (None, 0))
@@ -1265,9 +1306,10 @@ def due_sessions(now, state):
 
 
 def note_attempt(session, now):
-    """Count one real (non-dry-run) attempt against the session's current slot."""
+    """Count one real (non-dry-run) attempt against the session's current slot.
+    Raises OSError when the record cannot be written."""
     state = load_last_sent()
-    slot = latest_slot(session, now)
+    slot = slot_of_a_send(session, now)
     a_slot, a_n = state["attempts"].get(session, (None, 0))
     state["attempts"][session] = (slot, a_n + 1 if a_slot == slot else 1)
     save_last_sent(state)
@@ -1275,9 +1317,10 @@ def note_attempt(session, now):
 
 def mark_sent(session, now):
     """Record that the session's current slot went out, so no later poll (or a
-    late-arriving one) sends it again."""
+    late-arriving one) sends it again. Raises OSError when the record cannot
+    be written."""
     state = load_last_sent()
-    state["sent"][session] = latest_slot(session, now)
+    state["sent"][session] = slot_of_a_send(session, now)
     state["attempts"].pop(session, None)
     save_last_sent(state)
 
@@ -2466,18 +2509,27 @@ def gmail_tls():
 
 
 def _no_addresses(text):
-    """`text` with anything shaped like an email address taken out. A mail
-    server's refusal names the address it refused."""
-    return re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "<address>", str(text))
+    """`text` with anything shaped like an email address taken out: every run
+    of characters around an "@", whatever its form (a quoted name, an address
+    in brackets, one without a dot). A mail server's refusal names the address
+    it refused."""
+    return re.sub(r"\S*@\S*", "<address>", str(text))
+
+
+def recipient_list(sender):
+    """Who a recap goes to: RECIPIENTS, a comma-separated list, or the sender
+    alone when that is unset or empty. (A GitHub secret that is not set arrives
+    as an EMPTY variable, and the recap then went to nobody.)"""
+    listed = [r.strip() for r in (os.environ.get("RECIPIENTS") or "").split(",") if r.strip()]
+    return listed or [sender]
 
 
 def send_email(subject, text_body, html_body):
     sender = os.environ.get("GMAIL_ADDRESS")
     app_pw = os.environ.get("GMAIL_APP_PASSWORD")
-    recipients = os.environ.get("RECIPIENTS", sender or "")
     if not sender or not app_pw:
         raise SystemExit("Set GMAIL_ADDRESS and GMAIL_APP_PASSWORD env vars (see .env.example).")
-    to_list = [r.strip() for r in recipients.split(",") if r.strip()]
+    to_list = recipient_list(sender)
 
     msg = MIMEMultipart("alternative")
     msg["Subject"] = subject
@@ -2490,17 +2542,30 @@ def send_email(subject, text_body, html_body):
     last_err = None
     for attempt in range(1, 4):  # retry transient SMTP/network failures
         try:
-            with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30, context=gmail_tls()) as server:
+            server = smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30, context=gmail_tls())
+            try:
                 server.login(sender, app_pw)
-                server.sendmail(sender, to_list, msg.as_string())
-            # The count, not the addresses: on GitHub this line is in a public
-            # log, where only a text equal to a whole secret is hidden.
-            print(f"Sent to {len(to_list)} recipient{'s' if len(to_list) != 1 else ''}.")
-            return
+                refused = server.sendmail(sender, to_list, msg.as_string())
+            finally:
+                # Once Gmail has taken the message it is sent, whatever the
+                # goodbye brings. Leaving a `with` block raises on a bad reply
+                # to QUIT, which counted as a failed send and sent it again.
+                try:
+                    server.quit()
+                except Exception:  # noqa: BLE001
+                    pass
         except Exception as e:  # noqa: BLE001
             last_err = _no_addresses(e)
             print(f"  ! send attempt {attempt} failed: {last_err}", file=sys.stderr)
             _time.sleep(5 * attempt)
+            continue
+        # The count, not the addresses: on GitHub this line is in a public
+        # log, where only a text equal to a whole secret is hidden.
+        print(f"Sent to {len(to_list) - len(refused or {})} recipient"
+              f"{'s' if len(to_list) - len(refused or {}) != 1 else ''}.")
+        if refused:                     # Gmail took the message for some and refused the others
+            print(f"  ! {len(refused)} of {len(to_list)} recipients were refused", file=sys.stderr)
+        return
     raise SystemExit(f"Email send failed after retries: {last_err}")
 
 
@@ -2528,7 +2593,7 @@ def date_line(session, data, now, day=None):
 
     home = priced(data.get("eu") if europe else data.get("us"))
     if day is None:
-        day = max([latest_slot(session, now).date()] + [r["asof"] for r in home])
+        day = max([slot_of_a_send(session, now).date()] + [r["asof"] for r in home])
     long, short = day.strftime("%A, %B %d, %Y"), day.strftime("%a, %b %d, %Y")
     of_day = [r for r in home if r["asof"] == day]
     if not home:
@@ -2557,6 +2622,13 @@ def main():
     ap.add_argument("--due", action="store_true",
                     help="print the sessions that are due right now (space-"
                          "separated, possibly empty) and exit; no network, no email")
+    ap.add_argument("--count-attempt", action="store_true",
+                    help="count one attempt against the session's slot in the record and "
+                         "exit; no network, no email (the workflow pushes the record "
+                         "before it sends)")
+    ap.add_argument("--attempt-counted", action="store_true",
+                    help="send without counting the attempt again: --count-attempt "
+                         "has just done it")
     args = ap.parse_args()
 
     started = _utcnow()
@@ -2568,8 +2640,22 @@ def main():
 
     # Count this attempt against the slot before anything can fail, so a slot
     # that keeps failing is eventually given up (see MAX_ATTEMPTS_PER_SLOT).
-    if not args.dry_run:
-        note_attempt(args.session, started)
+    #
+    # This is also the test of whether the record can be written at all. If it
+    # cannot, NOTHING is sent: a recap that cannot be recorded stays "due", and
+    # the job that starts this script every minute would send it every minute.
+    # (Both saves used to print a line and carry on, and the run ended as a
+    # success.)
+    if args.count_attempt or (not args.dry_run and not args.attempt_counted):
+        try:
+            note_attempt(args.session, started)
+        except OSError as e:
+            print(f"The record of what has been sent cannot be written ({type(e).__name__}: "
+                  f"{LAST_SENT_PATH}). Nothing is sent: a recap that cannot be recorded "
+                  "would go out again on every check.", file=sys.stderr)
+            sys.exit(EXIT_NOT_SENT_NO_RECORD)
+        if args.count_attempt:
+            return
 
     # feedparser fetches with no timeout of its own, so one hung feed could eat
     # the whole 10-minute job. Cap every plain socket read instead.
@@ -2662,13 +2748,33 @@ def main():
 
     send_email(subject, text, html)
 
-    # Record what we just sent so the next recap can skip it.
+    # The slot first: this record is what keeps a later check from sending the
+    # recap again. A few quick tries, then a way out that says so (the caller
+    # must not run this script again for the slot).
     import time as _time
+    for attempt in range(1, 4):
+        try:
+            mark_sent(args.session, started)   # this slot is done: later polls skip it
+            break
+        except OSError as e:
+            failed = e
+            _time.sleep(2)
+    else:
+        print(f"The recap WAS SENT, but that could not be recorded ({type(failed).__name__}: "
+              f"{LAST_SENT_PATH}). Do not run it again for this slot.", file=sys.stderr)
+        sys.exit(EXIT_SENT_NOT_RECORDED)
+
+    # Then what was in it, so the next recap can skip those stories. Losing
+    # this costs a repeated headline, not a repeated email.
     now = _time.time()
     for h in data["news"] + data["crypto"] + (data.get("watch") or []):
         sent[_key(h)] = now
-    save_sent(sent)
-    mark_sent(args.session, started)   # this slot is done: later polls skip it
+    try:
+        save_sent(sent)
+    except OSError as e:
+        print(f"  ! the recap went out and its slot is recorded, but the list of stories in it "
+              f"could not be saved ({type(e).__name__}): the next recap may repeat some",
+              file=sys.stderr)
 
 
 if __name__ == "__main__":

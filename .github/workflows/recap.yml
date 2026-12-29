@@ -67,6 +67,10 @@ jobs:
 
       - name: Send recap (with retries)
         if: steps.due.outputs.sessions != ''
+        # Shorter than the job's own limit: a step that runs out of time fails,
+        # and the alert below still runs; a job that runs out of time is
+        # cancelled, and nothing after it does.
+        timeout-minutes: 12
         env:
           GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
@@ -81,13 +85,45 @@ jobs:
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
           SESSIONS: ${{ steps.due.outputs.sessions }}
         run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Commit the two record files and push them. Fails when the push is refused.
+          save_record() {
+            git add .sent_news.json .last_sent.json
+            if git diff --cached --quiet; then return 0; fi
+            git commit -q -m "state: $1 [skip ci]"
+            for try in 1 2 3; do
+              if git push -q; then return 0; fi
+              sleep 5
+              git pull -q --rebase || true
+            done
+            return 1
+          }
           for SESSION in $SESSIONS; do
             echo "Running session: $SESSION"
             n=0
             ok=0
             until [ $n -ge 3 ]; do
-              if python market_recap.py --session "$SESSION"; then
+              # Count the attempt and push that record BEFORE anything is sent.
+              # The record lives in this repository. If the push is refused (a
+              # protected branch, say), a recap could not be recorded either:
+              # the next poll would start from the old record and send it
+              # again, at every poll. So without the push, no send.
+              python market_recap.py --session "$SESSION" --count-attempt
+              if ! save_record "attempt at the $SESSION recap"; then
+                echo "The record cannot be pushed to the repository, so nothing is sent."
+                exit 1
+              fi
+              code=0
+              python market_recap.py --session "$SESSION" --attempt-counted || code=$?
+              if [ $code -eq 0 ]; then
                 ok=1
+                break
+              fi
+              # 3 and 4 are the bot saying its record file could not be written
+              # (EXIT_* in market_recap.py). Another try cannot help, and after
+              # 4 it would send the recap a second time.
+              if [ $code -eq 3 ] || [ $code -eq 4 ]; then
                 break
               fi
               n=$((n+1))
@@ -95,7 +131,7 @@ jobs:
               sleep 60
             done
             if [ $ok -ne 1 ]; then
-              echo "All attempts failed for $SESSION."
+              echo "The $SESSION recap did not go out cleanly (see above)."
               exit 1
             fi
           done
@@ -110,15 +146,22 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add .sent_news.json .last_sent.json
-          if ! git diff --cached --quiet; then
-            git commit -m "state: update sent-news de-dup [skip ci]"
-            git push || { git pull --rebase && git push; }
-          else
+          if git diff --cached --quiet; then
             echo "No state change to commit."
+            exit 0
           fi
+          git commit -m "state: update sent-news de-dup [skip ci]"
+          for try in 1 2 3; do
+            if git push; then exit 0; fi
+            sleep 5
+            git pull --rebase || true
+          done
+          echo "The record of this run could not be pushed. If a recap went out, the next poll may send it again (each attempt is counted first, so at most MAX_ATTEMPTS_PER_SLOT times)."
+          exit 1
 
-      # If the recap failed after all retries, email you a short alert so you
-      # always know — instead of just silently getting no recap.
+      # If any step failed, email you a short alert so you always know —
+      # instead of just silently getting no recap. It does not use the bot: the
+      # bot may be what failed.
       - name: Alert on failure
         if: failure()
         env:
@@ -130,11 +173,12 @@ jobs:
           import os, smtplib, ssl
           from email.mime.text import MIMEText
           s = os.environ["GMAIL_ADDRESS"]; pw = os.environ["GMAIL_APP_PASSWORD"]
-          to = [x.strip() for x in os.environ.get("RECIPIENTS", s).split(",") if x.strip()]
+          # RECIPIENTS, or the sender alone when that secret is not set (it then arrives empty)
+          to = [x.strip() for x in (os.environ.get("RECIPIENTS") or s).split(",") if x.strip()]
           run = "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          m = MIMEText("Your market recap workflow failed after 3 attempts.\n\n"
-                       "The next poll tries this slot once more, then gives it up. "
-                       "View the logs:\n" + run)
+          m = MIMEText("A run of your market recap workflow failed. Its log says at which step:\n"
+                       + run + "\n\nIf a recap is still due, the next poll tries again; "
+                       "a slot is given up after its attempts are used.")
           m["Subject"] = "⚠️ Market Recap FAILED — check the run"
           m["From"] = s; m["To"] = ", ".join(to)
           try:

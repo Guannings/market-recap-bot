@@ -167,7 +167,7 @@ from email.mime.text import MIMEText
 import market_recap as m
 
 sender = os.environ["GMAIL_ADDRESS"]
-to = [x.strip() for x in os.environ.get("RECIPIENTS", sender).split(",") if x.strip()]
+to = m.recipient_list(sender)          # the bot's own reading: RECIPIENTS, or the sender when that is empty
 host = socket.gethostname()
 msg = MIMEText(
     f"This is the delivery test the installer sends from {host}.\n\n"
