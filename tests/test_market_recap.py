@@ -403,7 +403,7 @@ def test_watch_sits_below_crypto_when_quiet_and_says_nothing_new():
     html = m.build_html(data, "Test day", "us")
     text = m.build_text(data, "Test day", "us")
     assert "Nothing new" in html and "Nothing new" in text
-    assert html.index("Institutional Flows") < html.index("Encryption Watch")
+    assert html.index("Crypto — News") < html.index("Encryption Watch")
     assert text.index("CRYPTO") < text.index("ENCRYPTION WATCH")
 
 
@@ -530,3 +530,315 @@ def test_last_sent_without_timezone_is_read_as_utc(tmp_path, monkeypatch):
     st = m.load_last_sent()
     assert st["sent"]["us"] == _t("2026-12-03T23:30")
     assert m.due_sessions(_t("2026-12-04T00:07"), st) == []          # compares cleanly
+
+
+# ---------------------------------------------------------------------------
+# Crypto news: which crypto-desk headlines are kept, and under which story type
+# (headlines below are real ones from the five desks, 25 Dec 2026)
+# ---------------------------------------------------------------------------
+def test_crypto_kind_files_each_story_type():
+    k = m.crypto_kind
+    assert k("Bitcoin ETFs draw $282M on Christmas Eve, reversing weekly outflows") == "Institutional flows"
+    assert k("US Treasury finalizes rules for state oversight of stablecoins") == "Regulation & policy"
+    assert k("Coinbase confirms exploit on Christmas, says user funds safe") == "Security"
+    assert k("Bitcoin Whale Moves $23 Million in BTC After 15 Years of Dormancy") == "On-chain moves"
+    assert k("Cardano asks ADA voters to update its constitution ahead of a major upgrade") == "Protocol & upgrades"
+
+
+def test_crypto_kind_keeps_a_regulator_story_with_no_coin_named():
+    # No crypto word in the title, but on a crypto desk the SEC/CFTC is the story.
+    assert m.crypto_kind("Senate Confirms Bipartisan SEC and CFTC Commissioners in Overnight Vote") == "Regulation & policy"
+
+
+def test_crypto_kind_drops_price_action_drama_listicles_and_off_topic():
+    k = m.crypto_kind
+    assert k("Bitcoin taps $50K for first time in 2 weeks as Santa rally holds") is None      # price action
+    assert k("CFTC sues California and AG Rob Bonta, warns Kalshi crackdown") is None         # courtroom
+    assert k("Galaxy Digital Must Pay BitGo $100M for Scrapping $1.2B Crypto Merger, Judge Rules") is None
+    assert k("Live updates: Bitcoin slips back to $47,000 as inflation data points to more rate hikes") is None
+    assert k("The Year in Bitcoin 2026: War and Cryptography Threats Scare Investors") is None
+    # the desks' AI stories are not crypto, even when they mention hackers
+    assert k("OpenAI AI Agents Held a 'Wedding' and Trained a 'Daughter' After Safety Bypass") is None
+    assert k("Governments take services offline as AI hackers threaten Christmas") is None
+
+
+def test_crypto_video_and_podcast_pages_are_not_news():
+    assert m._crypto_junk_link("https://bitcoinmagazine.com/videos/allen-helm-bitcoin-treasury-company-2027-outlook") is True
+    assert m._crypto_junk_link("https://www.coindesk.com/markets/2026/12/25/some-story") is False
+    assert m._crypto_junk_link("") is False
+
+
+def test_crypto_adoption_story_is_not_filed_as_regulation():
+    # "sanctioned" used to pull this under Regulation; with no story type it is dropped.
+    assert m.crypto_kind("Sanctioned Russian banking giant Sberbank rolls out bitcoin trading to all clients") is None
+
+
+def test_mvrv_just_under_one_is_not_rounded_up_to_one():
+    cx = _sample_cx()
+    assert ("BTC MVRV", "0.995", "below 1") in m._onchain_cells(cx)
+
+
+def test_crypto_asset_terms_stay_narrow_for_the_general_news_gate():
+    # The wider desk list must not leak into the general news filter: a mainstream
+    # story about a bank's "wallet" or the SEC is still ordinary market news.
+    assert m._is_market_news("SEC fines bank over disclosure as shares fall") is True
+    assert "wallet" not in m.CRYPTO_ASSET_TERMS and "sec" not in m.CRYPTO_ASSET_TERMS
+
+
+def test_cap_crypto_caps_each_type_and_keeps_order():
+    items = [{"title": f"t{i}", "link": f"l{i}", "kind": "Security"} for i in range(5)]
+    items.insert(1, {"title": "flow", "link": "lf", "kind": "Institutional flows"})
+    kept = m.cap_crypto(items)
+    assert [h["title"] for h in kept] == ["t0", "flow", "t1", "t2"]     # Security capped at 3
+    assert m.CRYPTO_KIND_CAPS["Security"] == 3
+
+
+def test_crypto_items_without_a_kind_count_as_flows():
+    assert m.crypto_kind_of({"title": "x"}) == "Institutional flows"
+    assert m.group_crypto([{"title": "x", "link": "l"}])[0][0] == "Institutional flows"
+
+
+def test_group_crypto_uses_the_display_order():
+    items = [{"title": "s", "link": "1", "kind": "Security"},
+             {"title": "o", "link": "2", "kind": "On-chain moves"},
+             {"title": "r", "link": "3", "kind": "Regulation & policy"}]
+    assert [k for k, _ in m.group_crypto(items)] == ["On-chain moves", "Regulation & policy", "Security"]
+
+
+def test_every_crypto_kind_has_a_cap_and_a_test_slot():
+    assert set(m.CRYPTO_KINDS) == set(m.CRYPTO_KIND_CAPS) == set(m.CRYPTO_KIND_TEST_ORDER)
+
+
+def test_crypto_headlines_are_escaped_and_grouped():
+    html = m.crypto_html([{"title": "Whale <b>moves</b> BTC", "link": "http://x/?a=1&b=2",
+                           "kind": "On-chain moves"}])
+    assert "&lt;b&gt;moves&lt;/b&gt;" in html and "a=1&amp;b=2" in html
+    assert "On-chain moves" in html
+    assert m.CRYPTO_NEWS_EMPTY in m.crypto_html([])
+
+
+# ---------------------------------------------------------------------------
+# Crypto prices and on-chain data. The rows below are the real Coin Metrics
+# community-API figures for 15-24 Dec 2026 (numbers shortened).
+# ---------------------------------------------------------------------------
+def _cm(asset, day, fin, fout, sply, mvrv):
+    return {"asset": asset, "time": f"2026-12-{day:02d}T00:00:00.000000000Z",
+            "FlowInExNtv": str(fin), "FlowOutExNtv": str(fout),
+            "SplyExNtv": str(sply), "CapMVRVCur": str(mvrv),
+            "FlowInExNtv-status": "flash"}
+
+
+_ONCHAIN_ROWS = [
+    _cm("btc", 15, 61022.70, 66609.49, 2757775.94, 0.8746),
+    _cm("btc", 16, 39509.20, 99681.80, 2697603.34, 0.8737),
+    _cm("btc", 17, 32877.16, 131215.82, 2599264.68, 0.9013),
+    _cm("btc", 18, 20992.88, 106594.71, 2513662.84, 0.9188),
+    _cm("btc", 19, 7541.87, 16147.30, 2505057.42, 0.9458),
+    _cm("btc", 20, 30309.64, 33117.04, 2502250.02, 0.9302),
+    _cm("btc", 21, 25915.55, 25898.04, 2426066.78, 0.9051),
+    _cm("btc", 22, 34844.58, 33673.46, 2427382.18, 0.9689),
+    _cm("btc", 23, 21407.42, 73884.05, 2375492.99, 0.9505),
+    _cm("btc", 24, 24324.15, 63224.51, 2393156.53, 0.9953),
+    _cm("eth", 17, 302346.12, 286337.93, 15947448.34, 0.7726),
+    _cm("eth", 18, 248170.80, 234418.90, 15961200.23, 0.8105),
+    _cm("eth", 19, 121772.96, 129627.45, 15953343.35, 0.8317),
+    _cm("eth", 20, 78389.51, 98475.10, 15933255.61, 0.8159),
+    _cm("eth", 21, 203589.55, 207453.22, 15929385.70, 0.7874),
+    _cm("eth", 22, 172744.36, 330007.44, 15772116.42, 0.8175),
+    _cm("eth", 23, 304294.61, 176289.34, 15900115.70, 0.8033),
+    _cm("eth", 24, 180771.68, 197817.28, 15883961.88, 0.8221),
+]
+_TODAY = _dt.date(2026, 12, 25)
+
+
+def test_parse_onchain_latest_day_net_flow_and_week():
+    oc = m.parse_onchain(_ONCHAIN_ROWS, _TODAY)
+    assert oc["asof"] == _dt.date(2026, 12, 24)
+    btc, eth = oc["assets"]
+    assert (btc["label"], eth["label"]) == ("BTC", "ETH")
+    assert round(btc["net_1d"], 2) == -38900.36          # 24,324.15 in - 63,224.51 out
+    assert round(btc["net_7d"], 2) == -187203.02         # 18-24 Dec, all seven days
+    assert round(btc["exch_7d_pct"], 2) == -7.93         # vs 2,599,264.68 on 17 Dec
+    assert btc["mvrv"] == 0.9953
+    assert round(eth["net_1d"], 2) == -17045.60
+    assert round(eth["net_7d"], 2) == -64355.26
+
+
+def test_parse_onchain_week_sum_needs_all_seven_days():
+    rows = [r for r in _ONCHAIN_ROWS if not (r["asset"] == "btc" and "12-20" in r["time"])]
+    btc = m.parse_onchain(rows, _TODAY)["assets"][0]
+    assert btc["net_7d"] is None and btc["net_1d"] is not None
+
+
+def test_parse_onchain_uses_the_latest_day_both_assets_have():
+    rows = [r for r in _ONCHAIN_ROWS if not (r["asset"] == "eth" and "12-24" in r["time"])]
+    oc = m.parse_onchain(rows, _TODAY)
+    assert oc["asof"] == _dt.date(2026, 12, 23)
+    assert round(oc["assets"][0]["net_1d"], 2) == -52476.63   # BTC on the 23rd
+
+
+def test_parse_onchain_stale_or_empty_is_not_shown():
+    assert m.parse_onchain(_ONCHAIN_ROWS, _dt.date(2027, 1, 5)) is None
+    assert m.parse_onchain([], _TODAY) is None
+    assert m.parse_onchain(None, _TODAY) is None
+    assert m.parse_onchain([{"asset": "btc", "time": "garbage"}], _TODAY) is None
+
+
+def test_parse_onchain_tolerates_missing_numbers():
+    rows = [dict(r) for r in _ONCHAIN_ROWS]
+    rows[9]["FlowOutExNtv"] = None            # BTC, 24 Dec
+    btc = m.parse_onchain(rows, _TODAY)["assets"][0]
+    assert btc["net_1d"] is None and btc["net_7d"] is None
+    assert btc["exch"] == 2393156.53          # the rest of the row still shows
+
+
+def _sc(asset, day, sply):
+    return {"asset": asset, "time": f"2026-12-{day:02d}T00:00:00.000000000Z", "SplyCur": str(sply)}
+
+
+def test_parse_stable_total_and_week_change():
+    rows = [_sc("usdt", 17, 177059515350.01), _sc("usdt", 24, 177040415992.03),
+            _sc("usdc", 17, 61374302620.77), _sc("usdc", 24, 61562858925.05)]
+    st = m.parse_stable(rows, _TODAY)
+    assert st["asof"] == _dt.date(2026, 12, 24)
+    assert round(st["total"] / 1e9, 2) == 238.60
+    assert round(st["week_pct"], 3) == 0.071
+    assert m.parse_stable([_sc("usdt", 24, 1.0)], _TODAY) is None      # one coin missing
+
+
+def test_parse_fng_latest_and_week_ago():
+    payload = {"data": [{"value": str(v), "value_classification": "Extreme Fear"}
+                        for v in (15, 13, 10, 12, 14, 13, 12, 10)]}
+    assert m.parse_fng(payload) == {"value": 15, "label": "Extreme Fear", "week_ago": 10}
+    assert m.parse_fng({"data": [{"value": "40", "value_classification": "Fear"}]})["week_ago"] is None
+    assert m.parse_fng({}) is None and m.parse_fng({"data": [{"value": "x"}]}) is None
+
+
+def test_crypto_quote_row_last_prev_week():
+    closes = [(_dt.date(2026, 12, 17 + i), 100.0 + i) for i in range(9)]   # 17..25 Dec
+    row = m.crypto_quote_row("Bitcoin", "BTC-USD", 2, closes)
+    assert (row["last"], row["prev"], row["week"]) == (108.0, 107.0, 101.0)
+    assert row["asof"] == _dt.date(2026, 12, 25)
+    short = m.crypto_quote_row("Bitcoin", "BTC-USD", 2, closes[:3])
+    assert short["week"] is None and short["prev"] == 101.0
+    assert m.crypto_quote_row("Bitcoin", "BTC-USD", 2, [])["last"] is None
+
+
+def test_parse_calendar_window_whitelist_and_dedupe():
+    payload = {"release_dates": [
+        {"release_id": 10, "release_name": "Consumer Price Index", "date": "2026-12-29"},
+        {"release_id": 10, "release_name": "Consumer Price Index", "date": "2026-12-29"},
+        {"release_id": 50, "release_name": "Employment Situation", "date": "2026-12-31"},
+        {"release_id": 53, "release_name": "Gross Domestic Product", "date": "2027-01-20"},   # too far
+        {"release_id": 183, "release_name": "Gasoline and Diesel Fuel Update", "date": "2026-12-28"},
+        {"release_id": 9, "release_name": "Advance Monthly Sales for Retail and Food Services", "date": "2026-12-24"},
+        {"release_name": "Consumer Price Index", "date": "not a date"},
+    ]}
+    assert m.parse_calendar(payload, _TODAY) == [
+        (_dt.date(2026, 12, 29), "CPI"), (_dt.date(2026, 12, 31), "Jobs report")]
+    assert m.parse_calendar({}, _TODAY) == [] and m.parse_calendar(None, _TODAY) == []
+
+
+def test_calendar_is_skipped_without_a_key(monkeypatch):
+    monkeypatch.delenv("FRED_API_KEY", raising=False)
+    monkeypatch.setattr(m, "_get_json", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no network")))
+    assert m.fetch_calendar(_TODAY) is None
+
+
+def _sample_cx():
+    return {
+        "quotes": [
+            {"name": "Bitcoin", "ticker": "BTC-USD", "nd": 2, "last": 49751.96, "prev": 48529.64, "week": 44984.32},
+            {"name": "Ether", "ticker": "ETH-USD", "nd": 2, "last": 1588.83, "prev": 1565.37, "week": 1485.70},
+            {"name": "ETH/BTC", "ticker": "ETH-BTC", "nd": 4, "last": 0.031935, "prev": 0.032259, "week": 0.033027},
+        ],
+        "fng": {"value": 15, "label": "Extreme Fear", "week_ago": 10},
+        "onchain": m.parse_onchain(_ONCHAIN_ROWS, _TODAY),
+        "stable": {"asof": _dt.date(2026, 12, 24), "total": 238603274917.08, "week_pct": 0.071},
+        "calendar": [(_dt.date(2026, 12, 29), "CPI"), (_dt.date(2026, 12, 29), "Jobs report")],
+    }
+
+
+def _crypto_data(cx):
+    data = _sample_data()
+    data["news"], data["crypto"], data["cx"] = [], [], cx
+    return data
+
+
+def test_us_email_carries_the_full_crypto_block():
+    data = _crypto_data(_sample_cx())
+    html = m.build_html(data, "Test day", "us")
+    text = m.build_text(data, "Test day", "us")
+    assert "Crypto — Prices &amp; On-chain" in html
+    assert "38,900 BTC out" in html and "7d: 187,203 BTC out" in html
+    assert "2,393,157 BTC" in html and "7d -7.93%" in html
+    assert "$238.6bn" in html and "Fear &amp; Greed" in html
+    assert "ETH/BTC</b> 0.0319" in html                   # four decimals in the snapshot
+    assert "Fear & Greed 15 (Extreme Fear)" in text       # snapshot chip
+    assert "CRYPTO — PRICES & ON-CHAIN" in text and "17,046 ETH out" in text
+    assert "Coming up" in html and "Tue Dec 29: CPI, Jobs report" in text
+    assert html.index("Crypto — News") < html.index("Prices &amp; On-chain")
+
+
+def test_europe_email_gets_one_price_line_only():
+    data = _crypto_data(_sample_cx())
+    html = m.build_html(data, "Test day", "europe")
+    text = m.build_text(data, "Test day", "europe")
+    assert "<b>Bitcoin</b> 49,751.96" in html and "Bitcoin 49,751.96 (+2.52%)" in text
+    assert "On-chain —" not in html and "ON-CHAIN" not in text
+    assert "<b>Fear & Greed</b>" not in html              # not in the Europe snapshot either
+    assert "Fear &amp; Greed (0" not in html
+
+
+def test_no_crypto_data_means_no_crypto_numbers_section():
+    for cx in (None, {}, {"quotes": [], "fng": None, "onchain": None, "stable": None, "calendar": None}):
+        data = _crypto_data(cx)
+        if cx is None:
+            del data["cx"]
+        html = m.build_html(data, "Test day", "us")
+        assert "On-chain —" not in html and "Prices &amp; On-chain" not in html
+        assert "Coming up" not in html
+        assert "Crypto — News" in html                    # the headlines section is still there
+
+
+def test_partial_crypto_data_still_renders():
+    cx = _sample_cx()
+    cx["onchain"], cx["stable"], cx["calendar"] = None, None, None
+    cx["quotes"][1]["last"] = None                         # Ether missing
+    html = m.build_html(_crypto_data(cx), "Test day", "us")
+    assert "Prices &amp; On-chain" in html and "Bitcoin" in html
+    assert "Ether" not in html and "On-chain —" not in html
+
+
+def test_a_failing_crypto_source_never_stops_the_recap(monkeypatch, capsys):
+    def boom(*a, **k):
+        raise RuntimeError("https://api.example/?api_key=SECRETKEY failed")
+    for name in ("fetch_crypto_quotes", "fetch_fng", "fetch_onchain", "fetch_stable", "fetch_calendar"):
+        monkeypatch.setattr(m, name, boom)
+    cx = m.fetch_crypto_market("us", _TODAY)
+    assert cx == {"quotes": [], "fng": None, "onchain": None, "stable": None, "calendar": None}
+    assert "SECRETKEY" not in capsys.readouterr().err     # the log never echoes a URL or key
+    html = m.build_html(_crypto_data(cx), "Test day", "us")
+    assert "Market Recap" in html and "Prices &amp; On-chain" not in html
+
+
+def test_europe_run_fetches_prices_only(monkeypatch):
+    called = []
+    monkeypatch.setattr(m, "fetch_crypto_quotes", lambda: called.append("quotes") or [])
+    for name in ("fetch_fng", "fetch_onchain", "fetch_stable", "fetch_calendar"):
+        monkeypatch.setattr(m, name, lambda *a, _n=name: called.append(_n))
+    m.fetch_crypto_market("europe", _TODAY)
+    assert called == ["quotes"]
+
+
+def test_onchain_requests_ask_for_both_coins(monkeypatch):
+    seen = {}
+
+    def fake(url, params=None, **k):
+        seen.update(params)
+        return {"data": _ONCHAIN_ROWS}
+
+    monkeypatch.setattr(m, "_get_json", fake)
+    oc = m.fetch_onchain(_TODAY)
+    assert seen["assets"] == "btc,eth" and seen["start_time"] == "2026-12-15"
+    assert oc["asof"] == _dt.date(2026, 12, 24)

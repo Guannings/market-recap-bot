@@ -5,11 +5,14 @@ market_recap.py
 Fetches real EU + US market data for the most recent completed session and
 emails an HTML recap to you via Gmail (auto-send over SMTP).
 
-Covers: major indices, FX, rates, commodities, and top market-moving headlines.
+Covers: major indices, FX, rates, commodities, top market-moving headlines,
+and crypto (BTC and ETH): news by story type, prices, and daily on-chain
+figures (exchange flows, exchange balances, MVRV, stablecoin supply).
 
 Source policy (hard-coded): no China-based outlets, no Elon-Musk-firm services
 (X/Twitter, etc.), no content-farm domains. Data comes from Yahoo Finance
-(market data) and reputable finance RSS feeds (headlines).
+(market data), reputable finance RSS feeds (headlines), the Coin Metrics
+community API (on-chain) and alternative.me (Fear & Greed index).
 
 Usage:
     python market_recap.py            # fetch + send email
@@ -21,6 +24,8 @@ Configuration is read from environment variables (see .env.example):
     GMAIL_ADDRESS         your gmail, e.g. you@gmail.com   (the sender)
     GMAIL_APP_PASSWORD    a 16-char Gmail App Password (NOT your login password)
     RECIPIENTS            comma-separated list; defaults to GMAIL_ADDRESS
+    FRED_API_KEY          optional; adds a "Coming up" list of US data releases
+    CRYPTO_MARKET         optional; 0 turns the crypto prices/on-chain block off
 """
 
 from __future__ import annotations
@@ -172,20 +177,35 @@ GENERAL_INTEREST_FEEDS = {
 TRUSTED_FEEDS = ({u for u, r in FEED_REGION.items() if r == "Europe"}
                  - GENERAL_INTEREST_FEEDS)
 
-# Reputable crypto desks for the institutional-flows section.
+# Reputable crypto desks for the crypto news section.
 CRYPTO_FEEDS = [
     "https://www.theblock.co/rss.xml",          # The Block
     "https://decrypt.co/feed",                  # Decrypt
     "https://bitcoinmagazine.com/feed",         # Bitcoin Magazine
-    "https://www.coindesk.com/arc/outboundfeeds/rss/",  # CoinDesk (if/when live)
+    "https://www.coindesk.com/arc/outboundfeeds/rss/",  # CoinDesk
+    "https://cointelegraph.com/rss",            # Cointelegraph
 ]
 
-# A crypto headline is kept for the flows section only if it mentions BOTH a
-# crypto asset AND an institutional/flow term (so it's "what the big players are
-# doing", not price action or unrelated VC funding rounds).
+# A crypto headline is kept only if it is about crypto at all AND falls in one
+# of the story types below (on-chain moves, institutional flows, regulation,
+# protocol upgrades, security incidents). Price action is left to the numbers
+# table; unrelated VC rounds, listicles and courtroom drama are dropped.
+#
+# CRYPTO_ASSET_TERMS also keeps crypto OUT of the general news (see
+# _is_market_news), so it must stay narrow. CRYPTO_DESK_TERMS is the wider
+# "is this crypto?" test used only on the crypto desks' own feeds, which also
+# carry AI and general tech stories.
 CRYPTO_ASSET_TERMS = [
     "bitcoin", "btc", "ether", "ethereum", "crypto", "solana", "stablecoin",
     "digital asset", "ibit", "gbtc", "fbtc",
+]
+CRYPTO_DESK_TERMS = CRYPTO_ASSET_TERMS + [
+    "bitcoins", "eth", "stablecoins", "cryptocurrency", "cryptocurrencies",
+    "digital assets", "defi", "token", "tokens", "tokenized", "tokenization",
+    "blockchain", "onchain", "on-chain", "xrp", "ripple", "zcash", "cardano",
+    "dogecoin", "coinbase", "binance", "kraken", "tether", "usdt", "usdc",
+    "miner", "miners", "mining", "wallet", "wallets", "satoshi", "altcoin",
+    "altcoins", "staking",
 ]
 CRYPTO_FLOW_TERMS = [
     "etf", "etfs", "inflow", "inflows", "outflow", "outflows", "institution",
@@ -195,11 +215,102 @@ CRYPTO_FLOW_TERMS = [
     "net flows", "spot etf", "fund", "blackrock", "fidelity", "grayscale",
     "franklin templeton", "saylor", "microstrategy",
 ]
-# Legal/governance/security drama that isn't an institutional flow — dropped.
+# Individual large moves and holder behaviour, as reported by the desks.
+CRYPTO_ONCHAIN_TERMS = [
+    "whale", "whales", "dormant", "dormancy", "satoshi-era", "onchain",
+    "on-chain", "exchange reserves", "exchange balances", "exchange inflows",
+    "exchange outflows", "long-term holders", "short-term holders", "mvrv",
+    "sopr",
+]
+# Regulators, lawmakers and tax. ("sec"/"cftc" alone are enough on a crypto
+# desk: see CRYPTO_REGULATORS.)
+CRYPTO_REG_TERMS = [
+    "sec", "cftc", "occ", "irs", "fca", "esma", "mica", "regulator",
+    "regulators", "regulation", "regulations", "regulatory", "regulating",
+    "regulate", "regulates", "rule", "rules", "rulemaking", "bill", "law",
+    "laws", "lawmakers", "legislation", "senate", "congress", "parliament",
+    "us treasury", "treasury department", "oversight", "license", "licence",
+    "licensing", "framework", "ban", "bans", "banned", "tax", "taxes",
+    "taxing", "taxation", "sanctions", "genius act",
+    "clarity act", "executive order", "central bank", "cbdc",
+]
+CRYPTO_REGULATORS = ["sec", "cftc"]
+# Changes to the chains themselves.
+CRYPTO_PROTOCOL_TERMS = [
+    "upgrade", "upgrades", "hard fork", "soft fork", "fork", "mainnet",
+    "testnet", "proposal", "proposals", "eip", "bip", "roadmap", "consensus",
+    "validator", "validators", "developers", "devs", "ethereum foundation",
+    "rollup", "rollups", "halving", "hashrate", "difficulty",
+]
+# Hacks, exploits and thefts.
+CRYPTO_SECURITY_TERMS = [
+    "hack", "hacks", "hacked", "hacker", "hackers", "exploit", "exploits",
+    "exploited", "breach", "breached", "stolen", "theft", "thefts", "heist",
+    "drain", "drains", "drained", "attacker", "attackers", "phishing",
+    "vulnerability", "vulnerabilities",
+]
+# Courtroom and enforcement drama — dropped. (Hacks and breaches used to be
+# dropped here too; they now have their own story type.)
 CRYPTO_EXCLUDE = [
     "sue", "sues", "sued", "lawsuit", "lawsuits", "charged", "charges", "fraud",
-    "indict", "indicted", "settlement", "court", "judge", "hack", "hacked",
-    "exploit", "breach", "scam", "ponzi", "probe", "investigation", "sentenced",
+    "indict", "indicted", "settlement", "court", "judge", "scam", "ponzi",
+    "probe", "investigation", "sentenced",
+]
+# Recurring formats that carry no single story (substring match).
+CRYPTO_JUNK_PATTERNS = [
+    "live updates", "morning minute", "here’s what happened",
+    "here's what happened", "the year in", "top 10", "best-performing",
+    "price prediction", "price analysis", "how to ", "podcast",
+]
+# Interview and show pages on the desks' sites (matched in the link).
+CRYPTO_JUNK_LINK_PARTS = ["/videos/", "/video/", "/podcasts/", "/podcast/"]
+# Story types in the order the email shows them, with a cap each so one busy
+# type cannot crowd out the rest. A headline that fits several types is filed
+# under the first match in CRYPTO_KIND_TEST_ORDER.
+CRYPTO_KINDS = ["On-chain moves", "Institutional flows", "Regulation & policy",
+                "Protocol & upgrades", "Security"]
+CRYPTO_KIND_CAPS = {"On-chain moves": 3, "Institutional flows": 4,
+                    "Regulation & policy": 4, "Protocol & upgrades": 3,
+                    "Security": 3}
+CRYPTO_KIND_TEST_ORDER = ["Security", "Regulation & policy", "On-chain moves",
+                          "Institutional flows", "Protocol & upgrades"]
+
+# ----------------------------------------------------------------------------
+# Crypto prices and on-chain data (BTC and ETH). Everything here is optional:
+# a source that fails is left out and the recap is sent without it. Turn the
+# whole block off with CRYPTO_MARKET=0.
+# ----------------------------------------------------------------------------
+CRYPTO_MARKET = os.environ.get("CRYPTO_MARKET", "1").strip() != "0"
+# (display name, Yahoo ticker, decimals shown)
+CRYPTO_QUOTES = [
+    ("Bitcoin", "BTC-USD", 2),
+    ("Ether", "ETH-USD", 2),
+    ("ETH/BTC", "ETH-BTC", 4),
+]
+# Coin Metrics community API (no key): daily exchange flows, exchange balance,
+# MVRV, and stablecoin supply. A day's figures appear a couple of hours after
+# 00:00 UTC and are marked preliminary.
+COINMETRICS_URL = "https://community-api.coinmetrics.io/v4/timeseries/asset-metrics"
+ONCHAIN_ASSETS = [("btc", "BTC"), ("eth", "ETH")]
+ONCHAIN_METRICS = ["FlowInExNtv", "FlowOutExNtv", "SplyExNtv", "CapMVRVCur"]
+STABLECOIN_ASSETS = ["usdt", "usdc"]
+# On-chain figures older than this many days are not shown as current.
+ONCHAIN_MAX_AGE_DAYS = 4
+# Crypto Fear & Greed index (alternative.me, no key).
+FNG_URL = "https://api.alternative.me/fng/"
+# US data-release calendar (St. Louis Fed). Needs FRED_API_KEY in the
+# environment / .env; without it the "Coming up" list is simply left out.
+FRED_DATES_URL = "https://api.stlouisfed.org/fred/releases/dates"
+CALENDAR_DAYS = 7
+# (substring of the FRED release name, label shown)
+CALENDAR_RELEASES = [
+    ("consumer price index", "CPI"),
+    ("employment situation", "Jobs report"),
+    ("gross domestic product", "GDP"),
+    ("personal income and outlays", "PCE inflation"),
+    ("producer price index", "PPI"),
+    ("advance monthly sales for retail", "Retail sales"),
+    ("fomc", "FOMC"),
 ]
 
 # ----------------------------------------------------------------------------
@@ -954,9 +1065,45 @@ def mark_sent(session, now):
     save_last_sent(state)
 
 
-def fetch_crypto_flows(limit=8, max_age_hours=CRYPTO_MAX_AGE_HOURS):
-    """Headlines about what institutions are doing in crypto: ETF in/outflows,
-    treasury/corporate BTC buys, fund allocations — NOT price action."""
+_CRYPTO_KIND_TERMS = {
+    "Security": CRYPTO_SECURITY_TERMS,
+    "Regulation & policy": CRYPTO_REG_TERMS,
+    "On-chain moves": CRYPTO_ONCHAIN_TERMS,
+    "Institutional flows": CRYPTO_FLOW_TERMS,
+    "Protocol & upgrades": CRYPTO_PROTOCOL_TERMS,
+}
+
+
+def crypto_kind(title: str):
+    """The story type a crypto-desk headline belongs to, or None to drop it.
+    Kept: on-chain moves, institutional flows, regulation, protocol upgrades,
+    security incidents. Dropped: price action (the numbers table covers it),
+    courtroom drama, listicles, and the desks' non-crypto stories."""
+    t = title.lower()
+    if _word_hit(t, NOISE_PATTERNS) or _word_hit(t, CRYPTO_EXCLUDE):
+        return None
+    if any(j in t for j in CRYPTO_JUNK_PATTERNS):
+        return None
+    if not _word_hit(t, CRYPTO_DESK_TERMS):
+        # Not visibly about crypto. A regulator named on a crypto desk still is.
+        return "Regulation & policy" if _word_hit(t, CRYPTO_REGULATORS) else None
+    for kind in CRYPTO_KIND_TEST_ORDER:
+        if _word_hit(t, _CRYPTO_KIND_TERMS[kind]):
+            return kind
+    return None
+
+
+def _crypto_junk_link(link: str) -> bool:
+    """A video / podcast page rather than a news story."""
+    low = (link or "").lower()
+    return any(part in low for part in CRYPTO_JUNK_LINK_PARTS)
+
+
+def fetch_crypto_news(max_age_hours=CRYPTO_MAX_AGE_HOURS):
+    """Candidates for the crypto news section, freshest first, near-duplicates
+    collapsed, each tagged with its story type in `kind`. Cap with
+    cap_crypto() AFTER dropping already-sent items, so caps never starve new
+    stories."""
     out = []
     try:
         import feedparser  # noqa: F401  (availability check; _parse_feed uses it)
@@ -970,19 +1117,19 @@ def fetch_crypto_flows(limit=8, max_age_hours=CRYPTO_MAX_AGE_HOURS):
                 link = getattr(entry, "link", "")
                 title = getattr(entry, "title", "").strip()
                 src = getattr(getattr(entry, "source", None), "title", "") or feed_src
-                t = title.lower()
                 if not title or _blocked(link) or _blocked(src) or _blocked(title):
                     continue
-                if _word_hit(t, NOISE_PATTERNS) or _word_hit(t, CRYPTO_EXCLUDE):
+                if _crypto_junk_link(link):
                     continue
-                # must mention a crypto asset AND an institutional/flow term
-                if not (_word_hit(t, CRYPTO_ASSET_TERMS) and _word_hit(t, CRYPTO_FLOW_TERMS)):
+                kind = crypto_kind(title)
+                if not kind:
                     continue
                 age = _entry_age_hours(entry)
                 if age is not None and age > max_age_hours:
                     continue
                 out.append({"title": title, "link": link, "source": src,
-                            "age": age if age is not None else 9e9})
+                            "age": age if age is not None else 9e9,
+                            "kind": kind})
         except Exception as e:  # noqa: BLE001
             print(f"  ! crypto feed {url}: {e}", file=sys.stderr)
     out.sort(key=lambda h: h["age"])  # freshest first, then drop near-duplicates
@@ -993,7 +1140,280 @@ def fetch_crypto_flows(limit=8, max_age_hours=CRYPTO_MAX_AGE_HOURS):
             continue
         deduped.append(h)
         kept_tokens.append(toks)
-    return deduped[:limit]
+    return deduped
+
+
+def crypto_kind_of(h):
+    """A crypto item's story type; items without one (older callers) count as
+    institutional flows, which is all this section used to carry."""
+    kind = h.get("kind")
+    return kind if kind in CRYPTO_KIND_CAPS else "Institutional flows"
+
+
+def cap_crypto(items):
+    """Apply the per-type caps, keeping the input order (freshest first)."""
+    counts, kept = {}, []
+    for h in items:
+        kind = crypto_kind_of(h)
+        counts[kind] = counts.get(kind, 0) + 1
+        if counts[kind] <= CRYPTO_KIND_CAPS[kind]:
+            kept.append(h)
+    return kept
+
+
+def group_crypto(items):
+    """[(story type, [items])] in display order, non-empty groups only."""
+    buckets = {}
+    for h in items:
+        buckets.setdefault(crypto_kind_of(h), []).append(h)
+    return [(k, buckets[k]) for k in CRYPTO_KINDS if k in buckets]
+
+
+# ----------------------------------------------------------------------------
+# Crypto prices and on-chain data (see the CRYPTO_MARKET config near the top).
+# The parse_* functions are pure so they can be tested offline; the fetch_*
+# functions are thin network wrappers around them.
+# ----------------------------------------------------------------------------
+def _get_json(url, params=None, timeout=12, tries=2):
+    """GET a JSON document with the standard library (no new dependency).
+    Raises on failure; callers decide what a failure means."""
+    import json
+    import time as _time
+    import urllib.parse
+    import urllib.request
+    if params:
+        url = url + "?" + urllib.parse.urlencode(params, safe=",")
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "market-recap-bot/1.0", "Accept": "application/json"})
+    last_err = None
+    for attempt in range(1, tries + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+            if attempt < tries:
+                _time.sleep(1.5 * attempt)
+    raise last_err
+
+
+def _num(v):
+    """A float from the API's string numbers, or None."""
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _day(iso):
+    """The date of an API timestamp like '2026-12-24T00:00:00.000000000Z'."""
+    return dt.date.fromisoformat(str(iso)[:10])
+
+
+def crypto_quote_row(name, ticker, nd, closes):
+    """A quote row from daily closes [(date, close), ...] oldest first. `last`
+    is the newest bar (today so far, UTC), `prev` the close before it and
+    `week` the close seven bars back."""
+    closes = [(d, c) for d, c in closes if c is not None]
+    row = {"name": name, "ticker": ticker, "nd": nd,
+           "last": None, "prev": None, "week": None, "asof": None}
+    if closes:
+        row["asof"], row["last"] = closes[-1]
+    if len(closes) >= 2:
+        row["prev"] = closes[-2][1]
+    if len(closes) >= 8:
+        row["week"] = closes[-8][1]
+    return row
+
+
+def fetch_crypto_quotes():
+    """BTC, ETH and ETH/BTC from Yahoo, as rows shaped like the index rows."""
+    tickers = [t for _, t, _ in CRYPTO_QUOTES]
+    series = {}
+    try:
+        import yfinance as yf
+        df = yf.download(tickers, period="10d", interval="1d", group_by="ticker",
+                         progress=False, threads=True, auto_adjust=False)
+        for tk in tickers:
+            try:
+                closes = df[tk]["Close"].dropna()
+                series[tk] = [(idx.date(), float(v)) for idx, v in closes.items()]
+            except Exception:  # noqa: BLE001
+                pass  # this ticker is shown as n/a
+    except Exception as e:  # noqa: BLE001
+        print(f"  ! crypto prices: {e}", file=sys.stderr)
+    return [crypto_quote_row(name, tk, nd, series.get(tk, []))
+            for name, tk, nd in CRYPTO_QUOTES]
+
+
+def _series_by_asset(rows, metrics):
+    """{asset: {date: {metric: float}}} from Coin Metrics rows."""
+    out = {}
+    for r in rows or []:
+        try:
+            day = _day(r["time"])
+        except Exception:  # noqa: BLE001
+            continue
+        out.setdefault(r.get("asset"), {})[day] = {m: _num(r.get(m)) for m in metrics}
+    return out
+
+
+def parse_onchain(rows, today):
+    """Exchange flows, exchange balance and MVRV per asset, for the latest day
+    every asset has. Returns {"asof": date, "assets": [{...}, ...]} or None
+    when there is nothing current to show.
+
+    net_1d / net_7d are coins sent TO exchanges minus coins withdrawn (so a
+    negative number is a net outflow); the 7-day sum needs all seven days."""
+    series = _series_by_asset(rows, ONCHAIN_METRICS)
+    have = [a for a, _ in ONCHAIN_ASSETS if series.get(a)]
+    if not have:
+        return None
+    asof = min(max(series[a]) for a in have)
+    if (today - asof).days > ONCHAIN_MAX_AGE_DAYS:
+        return None
+    assets = []
+    for a, label in ONCHAIN_ASSETS:
+        days = series.get(a) or {}
+        cur = days.get(asof)
+        if not cur:
+            continue
+
+        def net(d):
+            v = days.get(d)
+            if not v or v["FlowInExNtv"] is None or v["FlowOutExNtv"] is None:
+                return None
+            return v["FlowInExNtv"] - v["FlowOutExNtv"]
+
+        week = [net(asof - dt.timedelta(days=i)) for i in range(7)]
+        before = days.get(asof - dt.timedelta(days=7)) or {}
+        assets.append({
+            "asset": a, "label": label,
+            "net_1d": week[0],
+            "net_7d": sum(week) if all(w is not None for w in week) else None,
+            "exch": cur["SplyExNtv"],
+            "exch_7d_pct": pct_change(cur["SplyExNtv"], before.get("SplyExNtv")),
+            "mvrv": cur["CapMVRVCur"],
+        })
+    return {"asof": asof, "assets": assets} if assets else None
+
+
+def parse_stable(rows, today):
+    """Combined USDT + USDC supply on the latest day both have, and its change
+    over seven days. Returns {"asof", "total", "week_pct"} or None."""
+    series = _series_by_asset(rows, ["SplyCur"])
+    if any(not series.get(a) for a in STABLECOIN_ASSETS):
+        return None
+    asof = min(max(series[a]) for a in STABLECOIN_ASSETS)
+    if (today - asof).days > ONCHAIN_MAX_AGE_DAYS:
+        return None
+
+    def total(d):
+        vals = [(series[a].get(d) or {}).get("SplyCur") for a in STABLECOIN_ASSETS]
+        return sum(vals) if all(v is not None for v in vals) else None
+
+    cur = total(asof)
+    if cur is None:
+        return None
+    return {"asof": asof, "total": cur,
+            "week_pct": pct_change(cur, total(asof - dt.timedelta(days=7)))}
+
+
+def parse_fng(payload):
+    """Latest Fear & Greed reading and the one a week earlier. Returns
+    {"value": int, "label": str, "week_ago": int | None} or None."""
+    items = (payload or {}).get("data") or []
+    try:
+        value = int(items[0]["value"])
+    except Exception:  # noqa: BLE001
+        return None
+    week_ago = None
+    if len(items) >= 8:
+        try:
+            week_ago = int(items[7]["value"])
+        except Exception:  # noqa: BLE001
+            week_ago = None
+    return {"value": value, "label": str(items[0].get("value_classification", "")).strip(),
+            "week_ago": week_ago}
+
+
+def parse_calendar(payload, today, days=CALENDAR_DAYS):
+    """[(date, label)] for the watched US releases due from today through
+    `days` days ahead, soonest first, one line per release per day."""
+    out = set()
+    for r in (payload or {}).get("release_dates") or []:
+        try:
+            day = dt.date.fromisoformat(str(r["date"])[:10])
+        except Exception:  # noqa: BLE001
+            continue
+        if not (today <= day <= today + dt.timedelta(days=days)):
+            continue
+        name = str(r.get("release_name", "")).lower()
+        for needle, label in CALENDAR_RELEASES:
+            if needle in name:
+                out.add((day, label))
+                break
+    return sorted(out)
+
+
+def fetch_onchain(today):
+    start = (today - dt.timedelta(days=10)).isoformat()
+    payload = _get_json(COINMETRICS_URL, {
+        "assets": ",".join(a for a, _ in ONCHAIN_ASSETS),
+        "metrics": ",".join(ONCHAIN_METRICS),
+        "frequency": "1d", "start_time": start, "page_size": 100})
+    return parse_onchain(payload.get("data"), today)
+
+
+def fetch_stable(today):
+    start = (today - dt.timedelta(days=10)).isoformat()
+    payload = _get_json(COINMETRICS_URL, {
+        "assets": ",".join(STABLECOIN_ASSETS), "metrics": "SplyCur",
+        "frequency": "1d", "start_time": start, "page_size": 100})
+    return parse_stable(payload.get("data"), today)
+
+
+def fetch_fng():
+    return parse_fng(_get_json(FNG_URL, {"limit": 8}))
+
+
+def fetch_calendar(today):
+    """The "Coming up" list, or None when there is no FRED_API_KEY."""
+    key = os.environ.get("FRED_API_KEY", "").strip()
+    if not key:
+        return None
+    payload = _get_json(FRED_DATES_URL, {
+        "api_key": key, "file_type": "json",
+        "include_release_dates_with_no_data": "true",
+        "realtime_start": today.isoformat(),
+        "realtime_end": (today + dt.timedelta(days=CALENDAR_DAYS)).isoformat(),
+        "order_by": "release_date", "sort_order": "asc", "limit": 1000})
+    return parse_calendar(payload, today)
+
+
+def _crypto_part(label, fn, *args):
+    """Run one optional fetch; a failure is logged and becomes None. The
+    message never includes the request URL (the FRED one carries the key)."""
+    try:
+        return fn(*args)
+    except Exception as e:  # noqa: BLE001
+        print(f"  ! crypto {label} unavailable: {type(e).__name__}", file=sys.stderr)
+        return None
+
+
+def fetch_crypto_market(session, today=None):
+    """Everything the crypto numbers need, each part independent of the rest.
+    The Europe email only carries the price line, so it fetches prices only:
+    the on-chain figures update once a day and belong in the US email."""
+    today = today or _utcnow().date()
+    cx = {"quotes": _crypto_part("prices", fetch_crypto_quotes) or [],
+          "fng": None, "onchain": None, "stable": None, "calendar": None}
+    if session == "us":
+        cx["fng"] = _crypto_part("fear & greed", fetch_fng)
+        cx["onchain"] = _crypto_part("on-chain", fetch_onchain, today)
+        cx["stable"] = _crypto_part("stablecoins", fetch_stable, today)
+        cx["calendar"] = _crypto_part("calendar", fetch_calendar, today)
+    return cx
 
 
 # ----------------------------------------------------------------------------
@@ -1160,7 +1580,12 @@ def _gauge_move(r, rate=False):
         ch = bps_change(r["last"], r["prev"])
         return (short, f'{fmt(r["last"])}%', sign(ch, " bps", 1), ch)
     ch = pct_change(r["last"], r["prev"])
-    return (short, fmt(r["last"]), sign(ch), ch)
+    return (short, fmt(r["last"], r.get("nd", 2)), sign(ch), ch)
+
+
+# Crypto gauges that join the US snapshot (the Europe email shows prices on
+# one line under its crypto news instead).
+SNAPSHOT_CRYPTO = ["Bitcoin", "ETH/BTC"]
 
 
 def _snapshot_gauges(data, session):
@@ -1169,6 +1594,15 @@ def _snapshot_gauges(data, session):
         g = _gauge_move(_find_row(data.get(grp, []), name), rate)
         if g:
             out.append(g)
+    cx = data.get("cx") or {}
+    if out and session == "us":
+        for name in SNAPSHOT_CRYPTO:
+            g = _gauge_move(_find_row(cx.get("quotes") or [], name))
+            if g:
+                out.append(g)
+        fng = cx.get("fng")
+        if fng:                 # no % move: the label takes the change slot, in grey
+            out.append(("Fear & Greed", str(fng["value"]), fng["label"], None))
     return out
 
 
@@ -1275,14 +1709,187 @@ def headlines_html(items, order=None):
     return out + '<div style="margin-bottom:14px"></div>'
 
 
+CRYPTO_NEWS_TITLE = "Crypto — News"
+CRYPTO_NEWS_EMPTY = "No new crypto headlines since the last recap."
+CRYPTO_MARKET_TITLE = "Crypto — Prices & On-chain"
+CRYPTO_NOTE = ("1d = against the previous daily close (00:00 UTC); 7d = against "
+               "seven closes back. Exchange net flow = coins sent to exchanges "
+               "minus coins withdrawn. MVRV = market value / realized value; "
+               "below 1 means the average coin is held at a loss. On-chain "
+               "figures are daily and preliminary.")
+
+
 def crypto_html(items):
+    import html as _html
     if not items:
-        return '<div style="font-size:13px;color:#777">No new institutional crypto-flow headlines since the last recap.</div>'
-    li = "".join(
-        f'<li style="margin-bottom:5px"><a href="{h["link"]}" style="color:#2c5fb3;text-decoration:none">{h["title"]}</a></li>'
-        for h in items
-    )
-    return f'<ul style="font-size:14px;margin:0 0 18px;padding-left:18px">{li}</ul>'
+        return f'<div style="font-size:13px;color:#777;margin-bottom:18px">{CRYPTO_NEWS_EMPTY}</div>'
+    out = ""
+    for kind, group in group_crypto(items):
+        li = "".join(
+            f'<li style="margin-bottom:5px"><a href="{_html.escape(h["link"], quote=True)}" '
+            f'style="color:#2c5fb3;text-decoration:none">{_html.escape(h["title"])}</a></li>'
+            for h in group
+        )
+        out += (
+            f'<div style="font-weight:600;font-size:13px;color:#444;'
+            f'text-transform:uppercase;letter-spacing:.04em;margin:12px 0 4px">{_html.escape(kind)}</div>'
+            f'<ul style="font-size:14px;margin:0;padding-left:18px">{li}</ul>'
+        )
+    return out + '<div style="margin-bottom:18px"></div>'
+
+
+def crypto_text(items):
+    lines = [CRYPTO_NEWS_TITLE.upper()]
+    if not items:
+        return lines + ["  " + CRYPTO_NEWS_EMPTY, ""]
+    for kind, group in group_crypto(items):
+        lines.append(f"  [{kind}]")
+        for h in group:
+            lines.append(f"    - {h['title']} ({h['link']})")
+    lines.append("")
+    return lines
+
+
+def _coins(v, unit):
+    """'38,900 BTC out' / '12,300 ETH in' for a net exchange flow."""
+    if v is None:
+        return "n/a"
+    return f"{abs(v):,.0f} {unit} {'in' if v >= 0 else 'out'}"
+
+
+def _usd_bn(v):
+    return "n/a" if v is None else f"${v / 1e9:,.1f}bn"
+
+
+def _crypto_price_cells(cx):
+    """[(name, price, 1d %, 7d %)] for the quotes that came back."""
+    cells = []
+    for r in (cx or {}).get("quotes") or []:
+        if r.get("last") is None:
+            continue
+        cells.append((r["name"], fmt(r["last"], r.get("nd", 2)),
+                      pct_change(r["last"], r.get("prev")),
+                      pct_change(r["last"], r.get("week"))))
+    return cells
+
+
+def _onchain_cells(cx):
+    """[(label, value, detail)] rows for the on-chain table."""
+    rows = []
+    oc = (cx or {}).get("onchain")
+    for a in (oc or {}).get("assets") or []:
+        u = a["label"]
+        rows.append((f"{u} exchange net flow (1d)", _coins(a["net_1d"], u),
+                     "7d: " + _coins(a["net_7d"], u)))
+        if a["exch"] is not None:
+            rows.append((f"{u} held on exchanges", f'{a["exch"]:,.0f} {u}',
+                         "7d " + sign(a["exch_7d_pct"])))
+        if a["mvrv"] is not None:
+            rows.append((f"{u} MVRV", f'{a["mvrv"]:.3f}',
+                         "below 1" if a["mvrv"] < 1 else "above 1"))
+    st = (cx or {}).get("stable")
+    if st:
+        rows.append(("Stablecoins (USDT + USDC)", _usd_bn(st["total"]),
+                     "7d " + sign(st["week_pct"])))
+    return rows
+
+
+def _onchain_asof(cx):
+    oc = (cx or {}).get("onchain") or (cx or {}).get("stable")
+    return oc["asof"].strftime("%a %b %d") if oc else ""
+
+
+def crypto_market_html(cx, session, h3=""):
+    """The crypto numbers. US email: a price table plus the on-chain rows.
+    Europe email: one price line. Empty string when nothing came back."""
+    import html as _html
+    prices = _crypto_price_cells(cx)
+    if session == "europe":
+        if not prices:
+            return ""
+        chips = ' &nbsp;·&nbsp; '.join(
+            f'<b>{_html.escape(n)}</b> {v} <span style="color:{color(d1)}">{sign(d1)}</span>'
+            for n, v, d1, _ in prices)
+        return f'<div style="font-size:13px;margin:0 0 18px">{chips}</div>'
+    onchain = _onchain_cells(cx)
+    fng = (cx or {}).get("fng")
+    if not prices and not onchain and not fng:
+        return ""
+    td = 'style="text-align:right"'
+    body = ""
+    for n, v, d1, d7 in prices:
+        body += (f'<tr><td style="padding:5px 0">{_html.escape(n)}</td><td {td}>{v}</td>'
+                 f'<td style="text-align:right;color:{color(d1)}">{sign(d1)}</td>'
+                 f'<td style="text-align:right;color:{color(d7)}">7d {sign(d7)}</td></tr>')
+    if fng:
+        ago = f'7d ago {fng["week_ago"]}' if fng.get("week_ago") is not None else ""
+        body += (f'<tr><td style="padding:5px 0">Fear &amp; Greed (0–100)</td>'
+                 f'<td {td}>{fng["value"]}</td>'
+                 f'<td style="text-align:right;color:#666">{_html.escape(fng["label"])}</td>'
+                 f'<td style="text-align:right;color:#666">{ago}</td></tr>')
+    table = ('<table style="width:100%;border-collapse:collapse;font-size:14px;'
+             f'margin:0 0 10px">{body}</table>') if body else ""
+    chain = ""
+    if onchain:
+        rows = "".join(
+            f'<tr><td style="padding:5px 0">{_html.escape(a)}</td><td {td}>{_html.escape(b)}</td>'
+            f'<td style="text-align:right;color:#666">{_html.escape(c)}</td></tr>'
+            for a, b, c in onchain)
+        chain = (f'<div style="font-weight:600;font-size:13px;color:#444;text-transform:uppercase;'
+                 f'letter-spacing:.04em;margin:8px 0 2px">On-chain — {_onchain_asof(cx)} (UTC)</div>'
+                 '<table style="width:100%;border-collapse:collapse;font-size:14px;'
+                 f'margin:0 0 8px">{rows}</table>')
+    note = f'<div style="font-size:12px;color:#888;margin:0 0 18px">{_html.escape(CRYPTO_NOTE)}</div>'
+    return (f'<h3 style="{h3}">{_html.escape(CRYPTO_MARKET_TITLE)}</h3>'
+            f'{table}{chain}{note}')
+
+
+def crypto_market_text(cx, session):
+    prices = _crypto_price_cells(cx)
+    if session == "europe":
+        if not prices:
+            return []
+        return ["  " + "  |  ".join(f"{n} {v} ({sign(d1)})" for n, v, d1, _ in prices), ""]
+    onchain = _onchain_cells(cx)
+    fng = (cx or {}).get("fng")
+    if not prices and not onchain and not fng:
+        return []
+    lines = [CRYPTO_MARKET_TITLE.upper()]
+    for n, v, d1, d7 in prices:
+        lines.append(f"  {n}: {v}  ({sign(d1)}, 7d {sign(d7)})")
+    if fng:
+        ago = f", 7d ago {fng['week_ago']}" if fng.get("week_ago") is not None else ""
+        lines.append(f"  Fear & Greed (0-100): {fng['value']} — {fng['label']}{ago}")
+    if onchain:
+        lines.append(f"  On-chain — {_onchain_asof(cx)} (UTC)")
+        for a, b, c in onchain:
+            lines.append(f"    {a}: {b}  ({c})")
+    lines += ["  " + CRYPTO_NOTE, ""]
+    return lines
+
+
+def _calendar_items(cal):
+    """'Tue Dec 29: CPI, Jobs report' strings, one per day."""
+    days = {}
+    for day, label in cal or []:
+        days.setdefault(day, []).append(label)
+    return [f'{d.strftime("%a %b %d")}: {", ".join(labels)}' for d, labels in sorted(days.items())]
+
+
+def calendar_html(cal):
+    import html as _html
+    items = _calendar_items(cal)
+    if not items:
+        return ""
+    return ('<div style="font-size:13px;margin:-8px 0 18px;color:#444">'
+            '<span style="font-weight:600;text-transform:uppercase;letter-spacing:.04em;'
+            'font-size:11px;color:#888">Coming up — US data</span><br>'
+            + " &nbsp;·&nbsp; ".join(_html.escape(i) for i in items) + "</div>")
+
+
+def calendar_text(cal):
+    items = _calendar_items(cal)
+    return ["COMING UP — US DATA", "  " + "  |  ".join(items), ""] if items else []
 
 
 WATCH_TITLE = "Encryption Watch — official statements & attack reports"
@@ -1292,7 +1899,8 @@ WATCH_EMPTY = ("Nothing new: no agency statement, attack report or chain-upgrade
 # and Price Data"); show a short name instead.
 WATCH_SHORT_SOURCE = {"theblock.co": "The Block", "decrypt.co": "Decrypt",
                       "bitcoinmagazine.com": "Bitcoin Magazine",
-                      "coindesk.com": "CoinDesk"}
+                      "coindesk.com": "CoinDesk",
+                      "cointelegraph.com": "Cointelegraph"}
 
 
 def _age_label(age):
@@ -1383,9 +1991,13 @@ def build_html(data, asof_label, session="us"):
         return f'<h3 style="{h3}">{title}</h3>{html}'
 
     order = SESSION_REGIONS.get(session, REGION_ORDER)
-    snap = snapshot_html(data, session)
+    cx = data.get("cx")
+    snap = snapshot_html(data, session) + calendar_html((cx or {}).get("calendar"))
     news = sec("Market News — what moved things", headlines_html(data["news"], order))
-    crypto = sec("Crypto — Institutional Flows", crypto_html(data["crypto"]))
+    # Crypto: the headlines, then the numbers (a price table and the on-chain
+    # rows in the US email, one price line in the Europe email).
+    crypto = (sec(CRYPTO_NEWS_TITLE, crypto_html(data["crypto"]))
+              + crypto_market_html(cx, session, h3))
     asia = data.get("asia")
     asia_sec = sec("Asia-Pacific (last close)", index_table(asia)) if asia else ""
     # Encryption watch: rendered whenever the key is present (even if empty, so
@@ -1424,6 +2036,7 @@ def build_html(data, asof_label, session="us"):
 <div style="font-size:12px;color:#888;border-top:1px solid #eee;padding-top:10px">
 {DISCLAIMER}<br>Auto-generated by market_recap.py. Market data: Yahoo Finance. Headlines: reputable finance RSS
 (China outlets, X/Twitter as a source, Grok/xAI content, and content farms excluded).
+On-chain data: Coin Metrics community data. Fear &amp; Greed index: alternative.me.
 </div></div>"""
 
 
@@ -1431,7 +2044,9 @@ def build_text(data, asof_label, session="us"):
     title = "EUROPE & UK MARKET RECAP" if session == "europe" else "MARKET RECAP"
     lines = [f"{title} — {asof_label}", ""]
     order = SESSION_REGIONS.get(session, REGION_ORDER)
+    cx = data.get("cx")
     lines += snapshot_text(data, session)
+    lines += calendar_text((cx or {}).get("calendar"))
     watch = data.get("watch")
     lead_watch = watch is not None and bool(watch_flagged(watch))
     if lead_watch:                      # a possible trigger leads the email
@@ -1446,13 +2061,8 @@ def build_text(data, asof_label, session="us"):
         lines.append("  No new market headlines since the last recap.")
     lines.append("")
 
-    lines.append("CRYPTO — INSTITUTIONAL FLOWS")
-    if data["crypto"]:
-        for h in data["crypto"]:
-            lines.append(f"  - {h['title']} ({h['link']})")
-    else:
-        lines.append("  No new institutional crypto-flow headlines since the last recap.")
-    lines.append("")
+    lines += crypto_text(data["crypto"])
+    lines += crypto_market_text(cx, session)
     if watch is not None and not lead_watch:
         lines += watch_text(watch)
 
@@ -1484,7 +2094,8 @@ def build_text(data, asof_label, session="us"):
         block("Rates", data["rates"], rate=True)
         block("Commodities", data["commodities"])
 
-    lines += [DISCLAIMER, "Data: Yahoo Finance + reputable finance RSS."]
+    lines += [DISCLAIMER, "Data: Yahoo Finance + reputable finance RSS. On-chain: "
+              "Coin Metrics community data. Fear & Greed: alternative.me."]
     return "\n".join(lines)
 
 
@@ -1563,9 +2174,16 @@ def main():
         "rates": collect(RATES, cache),
         "commodities": collect(COMMODITIES, cache),
         "news": fetch_headlines(limit=90),
-        "crypto": fetch_crypto_flows(limit=8),
+        "crypto": fetch_crypto_news(),
     }
     watch_raw = fetch_encryption_watch() if ENCRYPTION_WATCH else None
+    # Crypto prices and on-chain data: optional, and never able to stop the
+    # recap. Anything that fails is simply missing from the email.
+    if CRYPTO_MARKET:
+        try:
+            data["cx"] = fetch_crypto_market(args.session, started.date())
+        except Exception as e:  # noqa: BLE001
+            print(f"  ! crypto block skipped: {type(e).__name__}", file=sys.stderr)
 
     # Sanity guard: if the data source is fully down (every quote n/a), fail the
     # run so the workflow's failure alert fires instead of sending an empty email.
@@ -1592,6 +2210,9 @@ def main():
         watch_keys = {_key(h) for h in data["watch"]}
         data["news"] = [h for h in data["news"] if _key(h) not in watch_keys]
         data["crypto"] = [h for h in data["crypto"] if _key(h) not in watch_keys]
+    # Crypto caps come last, after already-sent and watch stories are gone, so
+    # a cap is never spent on a headline that will not be shown.
+    data["crypto"] = cap_crypto(data["crypto"])
 
     # Cap low-priority buckets (macro, Other) so home-region news dominates.
     counts, kept = {}, []

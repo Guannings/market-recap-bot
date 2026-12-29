@@ -14,6 +14,19 @@ Korea, etc.), followed by the numbers: major indices, **Asia-Pacific**, FX, rate
 and commodities. Promotional listicles, crime/accident stories, and other non-market
 noise are filtered out.
 
+Each email carries a **crypto section** for BTC and ETH. The headlines come
+from five English crypto desks (The Block, Decrypt, Bitcoin Magazine, CoinDesk,
+Cointelegraph) and are kept only when they fit a story type: on-chain moves,
+institutional flows, regulation & policy, protocol & upgrades, security. Price
+action, courtroom drama and listicles are dropped. The US email then adds a
+**Prices & On-chain** table: BTC, ETH and ETH/BTC with 1-day and 7-day change,
+the Fear & Greed index, and for each coin the daily exchange net flow (coins
+sent to exchanges minus coins withdrawn), the balance held on exchanges, and
+MVRV, plus combined USDT + USDC supply. The Europe email shows one price line
+instead, because the on-chain figures only update once a day. BTC, ETH/BTC and
+Fear & Greed also join the US snapshot. With a `FRED_API_KEY` in `.env`, the US
+email lists the US data releases due in the next 7 days ("Coming up").
+
 Each email also carries an **Encryption Watch**: a short list answering one
 question — has an agency (NSA, CISA, NIST, UK NCSC) said *which* cryptographic
 algorithms are affected by the AI-driven discoveries, or has anyone published an
@@ -109,6 +122,34 @@ It sends two recaps each weekday:
 - after `23:30 UTC` Mon–Fri → the **US** recap (7:30am GMT+8, Tue–Sat).
 - after `17:00 UTC` Mon–Fri → the **UK/Europe** recap (1:00am GMT+8 next day).
 
+**Sending from a Mac instead (what this copy uses).** GitHub's scheduler kept
+dropping the polls, so a spare Mac now does the sending and the GitHub schedule
+is switched off (repo → Actions → *Market Recap Email* → ⋯ → *Disable workflow*;
+leave it on and every recap arrives twice). On the Mac that should send:
+
+```bash
+bash mac/install.sh      # set up, or update after changing the bot
+bash mac/status.sh       # jobs running? last check, last recap, what is due
+bash mac/uninstall.sh    # stop sending from this Mac
+```
+
+- `install.sh` copies the bot to `~/Library/Application Support/market-recap-bot`,
+  builds a private Python environment there (needs Python 3.10+), test-runs it
+  without sending a recap, emails one short delivery test to `RECIPIENTS`
+  (it refuses the `you@gmail.com` placeholder), and installs two per-user background
+  jobs: one runs `mac/run_due.sh` every minute, one keeps the Mac awake on power.
+  No admin password; nothing outside the home folder.
+- The jobs run from that local copy, not from this folder, because macOS can
+  block background jobs from Desktop/iCloud folders. **After editing the bot,
+  run `install.sh` again** to push the change to the copy.
+- Every minute `run_due.sh` asks `market_recap.py --due` which recap is due and
+  sends it once (same slots and limits as below). Offline at that moment: it
+  waits without using up an attempt. Three failed attempts: you get an alert
+  email, one more round 30 minutes later, then that slot is dropped.
+- The Mac must stay on, plugged in, logged in, lid open. Asleep or closed, the
+  recap goes out on wake if it is still inside `MAX_LATE_HOURS`.
+- Log: `~/Library/Logs/market-recap-bot.log` on that Mac.
+
 **It polls instead of scheduling those two times directly.** GitHub's `schedule`
 trigger is best-effort, and since late August 2026 it has been starting runs
 hours late (this repo saw 5–21 hours) and dropping some. So the workflow runs
@@ -165,7 +206,17 @@ $$\Delta_{\text{bps}} = \left(y_{\text{close}} - y_{\text{prev}}\right) \times 1
 - Tune the ranking: `HIGH_IMPACT_TERMS`, `MED_IMPACT_TERMS`, and `BIGCAP_TERMS`
   feed `score_headline()`; `_near_dupe()` controls how aggressively duplicate
   stories are merged.
-- Pick which gauges lead the TL;DR in `SNAPSHOT_GAUGES`.
+- Pick which gauges lead the TL;DR in `SNAPSHOT_GAUGES` (crypto ones in
+  `SNAPSHOT_CRYPTO`).
+- Crypto news: desks are in `CRYPTO_FEEDS`; a headline's story type is decided
+  by `crypto_kind()` from the `CRYPTO_*_TERMS` lists, and each type has a cap
+  in `CRYPTO_KIND_CAPS`. `CRYPTO_ASSET_TERMS` also keeps crypto out of the
+  general news, so widen `CRYPTO_DESK_TERMS` instead when a crypto story is
+  being missed.
+- Crypto numbers: tickers in `CRYPTO_QUOTES`, on-chain metrics in
+  `ONCHAIN_METRICS`, calendar releases in `CALENDAR_RELEASES`. Every source is
+  optional: one that fails is left out and the recap is still sent. Switch the
+  whole numbers block off with `CRYPTO_MARKET=0`.
 
 ## Tests
 
@@ -186,6 +237,10 @@ These run automatically in the `validate` workflow on every PR, before the live
 ## Notes
 
 - Market data: Yahoo Finance (via `yfinance`). Headlines: reputable finance RSS.
+- On-chain data: Coin Metrics community API (no key; a day's figures appear a
+  couple of hours after 00:00 UTC and are preliminary). Fear & Greed index:
+  alternative.me (no key). US release dates: FRED, St. Louis Fed (needs
+  `FRED_API_KEY`; without it the list is left out).
 - The script never sends if `GMAIL_ADDRESS` / `GMAIL_APP_PASSWORD` are missing.
 - Keep your `.env` private — never commit it. (`.gitignore` already excludes it;
   use GitHub secrets for Option C.)
