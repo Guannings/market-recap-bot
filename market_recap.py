@@ -56,8 +56,9 @@ BLOCKED_DOMAINS = [
     "msn.com", "fool.com", "u.today", "watcher.guru", "crypto.news",
 ]
 
-# Publisher names and URL-path fragments: plain substring match (they are
-# distinctive enough not to collide with other hosts).
+# Publisher names: plain substring match (they are distinctive enough not to
+# collide with other hosts), looked for in the site name of a link and in the
+# publisher a feed gives for a story. Not in headlines: see _blocked().
 BLOCKED_SOURCE_SUBSTRINGS = [
     # Elon's AI
     "grok",
@@ -298,8 +299,10 @@ ONCHAIN_METRICS = ["FlowInExNtv", "FlowOutExNtv", "SplyExNtv", "CapMVRVCur"]
 STABLECOIN_ASSETS = ["usdt", "usdc"]
 # On-chain figures older than this many days are not shown as current.
 ONCHAIN_MAX_AGE_DAYS = 4
-# Crypto Fear & Greed index (alternative.me, no key).
+# Crypto Fear & Greed index (alternative.me, no key). One reading a day; one
+# older than this many days is not shown as current.
 FNG_URL = "https://api.alternative.me/fng/"
+FNG_MAX_AGE_DAYS = 1
 # US data-release calendar (St. Louis Fed). Needs FRED_API_KEY in the
 # environment / .env; without it the "Coming up" list is simply left out.
 FRED_DATES_URL = "https://api.stlouisfed.org/fred/releases/dates"
@@ -615,8 +618,8 @@ def fetch_quotes_batch(tickers):
 # printed under headings that said "close" (two runs a minute apart gave two
 # Hang Seng "closes", and a Monday recap showed the FTSE of the Thursday before
 # as that day's). So each row is checked against its own market's clock, and the
-# email marks the two cases that are not "today's close". No holiday calendar is
-# needed for this: the date on the bar says it.
+# email marks the cases that are not a close of the market's latest session. No
+# holiday calendar is needed for this: the date on the bar says it.
 #
 # (time zone, end of the regular session in local time). These are the regular
 # hours as of December 2026; CLOSE_GRACE_MINUTES covers the closing auction and
@@ -645,6 +648,9 @@ def bar_status(ticker, asof, now):
       "close"   the session it belongs to has ended, and the market has not had
                 a later one: a close
       "live"    the market is in today's session: the price is still moving
+      "settling" today's session ended less than CLOSE_GRACE_MINUTES ago: the
+                bar may not hold the final figure yet (closing auction, and
+                Yahoo shows most indices 15 to 20 minutes late)
       "old"     the market has had a later weekday session than this bar (a
                 holiday there, or data that did not arrive): an earlier close
       "latest"  an instrument with no daily close to wait for
@@ -661,10 +667,10 @@ def bar_status(ticker, asof, now):
         local = now.astimezone(ZoneInfo(zone))
     except Exception:  # noqa: BLE001 — no tz database (bare Windows): say nothing rather than guess
         return None
-    ends = local.replace(hour=hh, minute=mm, second=0, microsecond=0) + dt.timedelta(minutes=CLOSE_GRACE_MINUTES)
-    ended_today = local >= ends
+    bell = local.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    ended_today = local >= bell + dt.timedelta(minutes=CLOSE_GRACE_MINUTES)
     if asof == local.date() and not ended_today:
-        return "live"
+        return "live" if local < bell else "settling"
     # the last weekday on which this market can have finished a session by now
     expected = local.date() if ended_today else local.date() - dt.timedelta(days=1)
     while expected.weekday() >= 5:
@@ -674,10 +680,13 @@ def bar_status(ticker, asof, now):
 
 def row_mark(r):
     """The words that go next to a row that is not a close of the latest
-    session: "still trading", or the day its close is from. "" otherwise."""
+    session: "still trading", "just closed, may not be final", or the day its
+    close is from. "" otherwise."""
     status = r.get("status")
     if status == "live":
         return "still trading"
+    if status == "settling":
+        return "just closed, may not be final"
     if status == "old" and r.get("asof"):
         return f"close of {r['asof'].strftime('%a %d %b')}"
     return ""
@@ -1354,6 +1363,15 @@ def crypto_quote_row(name, ticker, nd, closes):
     return row
 
 
+def crypto_bar_status(asof, today):
+    """Crypto trades every day, so its newest daily bar should be today's (UTC):
+    "latest" when it is, "old" when Yahoo's newest bar is an earlier day's, in
+    which case the row is marked with that day like an index row."""
+    if asof is None or today is None:
+        return None
+    return "latest" if asof >= today else "old"
+
+
 def fetch_crypto_quotes():
     """BTC, ETH and ETH/BTC from Yahoo, as rows shaped like the index rows."""
     tickers = [t for _, t, _ in CRYPTO_QUOTES]
@@ -1447,22 +1465,44 @@ def parse_stable(rows, today):
             "week_pct": pct_change(cur, total(asof - dt.timedelta(days=7)))}
 
 
-def parse_fng(payload):
-    """Latest Fear & Greed reading and the one a week earlier. Returns
-    {"value": int, "label": str, "week_ago": int | None} or None."""
-    items = (payload or {}).get("data") or []
+def _unix_day(v):
+    """The UTC date of a Unix time given as a number or a string, or None."""
     try:
-        value = int(items[0]["value"])
+        return dt.datetime.fromtimestamp(int(v), dt.timezone.utc).date()
     except Exception:  # noqa: BLE001
         return None
+
+
+def parse_fng(payload, today=None):
+    """Latest Fear & Greed reading and the one seven days before it. Returns
+    {"value": int, "label": str, "week_ago": int | None} or None.
+
+    The index is published once a day and each reading carries its time. With
+    `today` (UTC), a reading is returned only when that time says it is the
+    current one, today's or yesterday's: an index that has stopped updating
+    would otherwise be shown as today's. "A week ago" is the reading dated
+    seven days earlier, not whichever one is eighth in the list."""
+    items = (payload or {}).get("data") or []
+    try:
+        first = items[0]
+        value = int(first["value"])
+        label = str(first.get("value_classification", "")).strip()
+        asof = _unix_day(first.get("timestamp"))
+    except Exception:  # noqa: BLE001
+        return None
+    if today is not None and (asof is None or (today - asof).days > FNG_MAX_AGE_DAYS):
+        return None
     week_ago = None
-    if len(items) >= 8:
-        try:
+    try:
+        if asof is not None:
+            target = asof - dt.timedelta(days=7)
+            week_ago = next((int(it["value"]) for it in items[1:]
+                             if _unix_day(it.get("timestamp")) == target), None)
+        elif len(items) >= 8:           # an answer without times: the eighth reading, as before
             week_ago = int(items[7]["value"])
-        except Exception:  # noqa: BLE001
-            week_ago = None
-    return {"value": value, "label": str(items[0].get("value_classification", "")).strip(),
-            "week_ago": week_ago}
+    except Exception:  # noqa: BLE001
+        week_ago = None
+    return {"value": value, "label": label, "week_ago": week_ago}
 
 
 def parse_calendar(payload, today, days=CALENDAR_DAYS):
@@ -1501,8 +1541,8 @@ def fetch_stable(today):
     return parse_stable(payload.get("data"), today)
 
 
-def fetch_fng():
-    return parse_fng(_get_json(FNG_URL, {"limit": 8}))
+def fetch_fng(today=None):
+    return parse_fng(_get_json(FNG_URL, {"limit": 8}), today)
 
 
 def fetch_calendar(today):
@@ -1529,18 +1569,36 @@ def _crypto_part(label, fn, *args):
         return None
 
 
-def fetch_crypto_market(session, today=None):
+def calendar_first_day(now):
+    """The first day the "Coming up" list may name. The dates are New York's.
+    Once the market there has closed, a release dated today came out hours ago
+    (they are published between 8:30 a.m. and 2 p.m.), so the list starts
+    tomorrow; a recap sent after midnight there starts with the new day."""
+    try:
+        from zoneinfo import ZoneInfo
+        local = now.astimezone(ZoneInfo("America/New_York"))
+    except Exception:  # noqa: BLE001 — no tz database: the UTC date, as before
+        return now.date()
+    return local.date() + dt.timedelta(days=1) if local.hour >= 16 else local.date()
+
+
+def fetch_crypto_market(session, today=None, now=None):
     """Everything the crypto numbers need, each part independent of the rest.
     The Europe email only carries the price line, so it fetches prices only:
-    the on-chain figures update once a day and belong in the US email."""
+    the on-chain figures update once a day and belong in the US email.
+    `today` is the UTC date the figures are judged against; `now` (the moment
+    of the run) decides where the "Coming up" list starts."""
     today = today or _utcnow().date()
     cx = {"quotes": _crypto_part("prices", fetch_crypto_quotes) or [],
           "fng": None, "onchain": None, "stable": None, "calendar": None}
+    for r in cx["quotes"]:
+        r["status"] = crypto_bar_status(r.get("asof"), today)
     if session == "us":
-        cx["fng"] = _crypto_part("fear & greed", fetch_fng)
+        cx["fng"] = _crypto_part("fear & greed", fetch_fng, today)
         cx["onchain"] = _crypto_part("on-chain", fetch_onchain, today)
         cx["stable"] = _crypto_part("stablecoins", fetch_stable, today)
-        cx["calendar"] = _crypto_part("calendar", fetch_calendar, today)
+        cx["calendar"] = _crypto_part("calendar", fetch_calendar,
+                                      calendar_first_day(now) if now else today)
     return cx
 
 
@@ -1830,17 +1888,20 @@ def rates_table(rows):
     )
 
 
-def _headline_li(h):
-    """One headline as a list item. A feed's title and link are text from
+def _story_link(h, style="color:#2c5fb3;text-decoration:none"):
+    """A story's headline as HTML. A feed's title and link are text from
     someone else's server: they are escaped, and only an http(s) address
-    becomes a link."""
+    becomes a link (anything else is shown as the headline alone)."""
     import html as _html
-    title = _html.escape(h["title"])
-    link = str(h.get("link") or "")
-    if link.lower().startswith(("http://", "https://")):
-        title = (f'<a href="{_html.escape(link, quote=True)}" '
-                 f'style="color:#2c5fb3;text-decoration:none">{title}</a>')
-    return f'<li style="margin-bottom:5px">{title}</li>'
+    title = _html.escape(str(h.get("title") or ""))
+    link = str(h.get("link") or "").strip()
+    if not link.lower().startswith(("http://", "https://")):
+        return title
+    return f'<a href="{_html.escape(link, quote=True)}" style="{style}">{title}</a>'
+
+
+def _headline_li(h):
+    return f'<li style="margin-bottom:5px">{_story_link(h)}</li>'
 
 
 def headlines_html(items, order=None):
@@ -1874,11 +1935,7 @@ def crypto_html(items):
         return f'<div style="font-size:13px;color:#777;margin-bottom:18px">{CRYPTO_NEWS_EMPTY}</div>'
     out = ""
     for kind, group in group_crypto(items):
-        li = "".join(
-            f'<li style="margin-bottom:5px"><a href="{_html.escape(h["link"], quote=True)}" '
-            f'style="color:#2c5fb3;text-decoration:none">{_html.escape(h["title"])}</a></li>'
-            for h in group
-        )
+        li = "".join(_headline_li(h) for h in group)
         out += (
             f'<div style="font-weight:600;font-size:13px;color:#444;'
             f'text-transform:uppercase;letter-spacing:.04em;margin:12px 0 4px">{_html.escape(kind)}</div>'
@@ -1916,7 +1973,9 @@ def _crypto_price_cells(cx):
     for r in (cx or {}).get("quotes") or []:
         if r.get("last") is None:
             continue
-        cells.append((r["name"], fmt(r["last"], r.get("nd", 2)),
+        mark = row_mark(r)              # "close of Mon 28 Dec" when the newest bar is not today's
+        cells.append((f'{r["name"]} ({mark})' if mark else r["name"],
+                      fmt(r["last"], r.get("nd", 2)),
                       pct_change(r["last"], r.get("prev")),
                       pct_change(r["last"], r.get("week"))))
     return cells
@@ -1938,8 +1997,10 @@ def _onchain_cells(cx):
                          "below 1" if a["mvrv"] < 1 else "above 1"))
     st = (cx or {}).get("stable")
     if st:
-        rows.append(("Stablecoins (USDT + USDC)", _usd_bn(st["total"]),
-                     "7d " + sign(st["week_pct"])))
+        detail = "7d " + sign(st["week_pct"])
+        if oc and st["asof"] != oc["asof"]:     # the heading above carries the other figures' day
+            detail += f', as of {st["asof"].strftime("%a %b %d")}'
+        rows.append(("Stablecoins (USDT + USDC)", _usd_bn(st["total"]), detail))
     return rows
 
 
@@ -1972,7 +2033,7 @@ def crypto_market_html(cx, session, h3=""):
                  f'<td style="text-align:right;color:{color(d7)}">7d {sign(d7)}</td></tr>')
     if fng:
         ago = f'7d ago {fng["week_ago"]}' if fng.get("week_ago") is not None else ""
-        body += (f'<tr><td style="padding:5px 0">Fear &amp; Greed (0–100)</td>'
+        body += (f'<tr><td style="padding:5px 0">Fear &amp; Greed (0–100, alternative.me)</td>'
                  f'<td {td}>{fng["value"]}</td>'
                  f'<td style="text-align:right;color:#666">{_html.escape(fng["label"])}</td>'
                  f'<td style="text-align:right;color:#666">{ago}</td></tr>')
@@ -2008,7 +2069,7 @@ def crypto_market_text(cx, session):
         lines.append(f"  {n}: {v}  ({sign(d1)}, 7d {sign(d7)})")
     if fng:
         ago = f", 7d ago {fng['week_ago']}" if fng.get("week_ago") is not None else ""
-        lines.append(f"  Fear & Greed (0-100): {fng['value']} — {fng['label']}{ago}")
+        lines.append(f"  Fear & Greed (0-100, alternative.me): {fng['value']} — {fng['label']}{ago}")
     if onchain:
         lines.append(f"  On-chain — {_onchain_asof(cx)} (UTC)")
         for a, b, c in onchain:
@@ -2101,9 +2162,7 @@ def watch_html(items):
         li += (f'<li style="margin-bottom:6px">{mark}'
                f'<span style="font-size:11px;color:#666;text-transform:uppercase;'
                f'letter-spacing:.03em">{_html.escape(_watch_tag(h))}</span><br>'
-               f'<a href="{_html.escape(h["link"], quote=True)}" '
-               f'style="color:#2c5fb3;text-decoration:none;{weight}">'
-               f'{_html.escape(h["title"])}</a>{age_html}</li>')
+               f'{_story_link(h, "color:#2c5fb3;text-decoration:none;" + weight)}{age_html}</li>')
     return f'{banner}<ul style="font-size:14px;margin:0 0 18px;padding-left:18px">{li}</ul>'
 
 
@@ -2124,16 +2183,23 @@ def watch_text(items):
 
 
 # One line under the tables on what the figures are.
-TABLES_NOTE = ("An index is a close unless a row says otherwise: \"still trading\" is the price "
-               "when this was sent, and a date is the close of that day (the market has been "
-               "shut since). FX and commodities trade around the clock: latest price, with "
-               "the change since the previous daily bar.")
+TABLES_NOTE = ("An index figure is a close unless its row says otherwise: \"still trading\" and "
+               "\"just closed\" are the price when this was sent, and a date is the close of "
+               "that day (the market has been shut since). FX, commodities and crypto trade "
+               "around the clock: latest price, with the change since the previous daily bar "
+               "(for crypto, since 00:00 UTC).")
 
 
 def _eu_uk_first(rows):
     """Put FTSE 100 (UK) at the top of the European table for the Europe run."""
     return sorted(rows, key=lambda r: 0 if "FTSE" in r["name"] else 1)
 
+
+# The sentence FRED's API terms of use require an application to carry
+# (https://fred.stlouisfed.org/docs/api/terms_of_use.html, read 29 Dec 2026).
+# Shown whenever the "Coming up" list, which comes from that API, is shown.
+FRED_NOTICE = ("This product uses the FRED® API but is not endorsed or certified "
+               "by the Federal Reserve Bank of St. Louis.")
 
 DISCLAIMER = ("For informational/educational purposes only — NOT financial advice. "
               "Data from public sources may be delayed or inaccurate; verify before "
@@ -2185,6 +2251,7 @@ def build_html(data, asof_label, session="us"):
                 + sec("Rates", rates_table(data["rates"]))
                 + sec("Commodities", index_table(data["commodities"])))
     body += f'<div style="font-size:12px;color:#888;margin:-8px 0 14px">{TABLES_NOTE}</div>'
+    fred = f"<br>{FRED_NOTICE}" if (cx or {}).get("calendar") else ""
 
     return f"""<div style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;max-width:640px;color:#1a1a1a;line-height:1.5">
 <h2 style="margin:0 0 2px">{title}</h2>
@@ -2193,7 +2260,7 @@ def build_html(data, asof_label, session="us"):
 <div style="font-size:12px;color:#888;border-top:1px solid #eee;padding-top:10px">
 {DISCLAIMER}<br>Auto-generated by market_recap.py. Market data: Yahoo Finance. Headlines: reputable finance RSS
 (China outlets, X/Twitter as a source, Grok/xAI content, and content farms excluded).
-On-chain data: Coin Metrics community data. Fear &amp; Greed index: alternative.me.
+On-chain data: Coin Metrics community data (CC BY-NC 4.0). Fear &amp; Greed index: alternative.me.{fred}
 </div></div>"""
 
 
@@ -2255,7 +2322,9 @@ def build_text(data, asof_label, session="us"):
     lines += [TABLES_NOTE, ""]
 
     lines += [DISCLAIMER, "Data: Yahoo Finance + reputable finance RSS. On-chain: "
-              "Coin Metrics community data. Fear & Greed: alternative.me."]
+              "Coin Metrics community data (CC BY-NC 4.0). Fear & Greed: alternative.me."]
+    if (cx or {}).get("calendar"):
+        lines.append(FRED_NOTICE)
     return "\n".join(lines)
 
 
@@ -2269,6 +2338,12 @@ def gmail_tls():
     whoever answers on that port."""
     import ssl
     return ssl.create_default_context()
+
+
+def _no_addresses(text):
+    """`text` with anything shaped like an email address taken out. A mail
+    server's refusal names the address it refused."""
+    return re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "<address>", str(text))
 
 
 def send_email(subject, text_body, html_body):
@@ -2293,11 +2368,13 @@ def send_email(subject, text_body, html_body):
             with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30, context=gmail_tls()) as server:
                 server.login(sender, app_pw)
                 server.sendmail(sender, to_list, msg.as_string())
-            print(f"Sent to: {', '.join(to_list)}")
+            # The count, not the addresses: on GitHub this line is in a public
+            # log, where only a text equal to a whole secret is hidden.
+            print(f"Sent to {len(to_list)} recipient{'s' if len(to_list) != 1 else ''}.")
             return
         except Exception as e:  # noqa: BLE001
-            last_err = e
-            print(f"  ! send attempt {attempt} failed: {e}", file=sys.stderr)
+            last_err = _no_addresses(e)
+            print(f"  ! send attempt {attempt} failed: {last_err}", file=sys.stderr)
             _time.sleep(5 * attempt)
     raise SystemExit(f"Email send failed after retries: {last_err}")
 
@@ -2377,7 +2454,7 @@ def main():
     # recap. Anything that fails is simply missing from the email.
     if CRYPTO_MARKET:
         try:
-            data["cx"] = fetch_crypto_market(args.session, started.date())
+            data["cx"] = fetch_crypto_market(args.session, started.date(), started)
         except Exception as e:  # noqa: BLE001
             print(f"  ! crypto block skipped: {type(e).__name__}", file=sys.stderr)
 

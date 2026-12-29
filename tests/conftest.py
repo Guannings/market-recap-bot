@@ -33,3 +33,41 @@ def nothing_leaves_this_machine(monkeypatch, tmp_path):
     monkeypatch.setattr(m, "LAST_SENT_PATH", str(tmp_path / "last_sent.json"))
     for name in ("GMAIL_ADDRESS", "GMAIL_APP_PASSWORD", "RECIPIENTS", "FRED_API_KEY"):
         monkeypatch.delenv(name, raising=False)
+
+
+class MailRecorder:
+    """Stands in for smtplib.SMTP_SSL and writes down what it was asked to do."""
+
+    calls: list = []
+    fail_first = 0
+
+    def __init__(self, host, port, timeout=None, context=None):
+        type(self).calls.append(("connect", host, port, timeout, context))
+        if len([c for c in type(self).calls if c[0] == "connect"]) <= type(self).fail_first:
+            raise OSError("connection refused")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def login(self, user, password):
+        type(self).calls.append(("login", user, password))
+
+    def sendmail(self, sender, to, text):
+        type(self).calls.append(("sendmail", sender, tuple(to), text))
+
+
+@pytest.fixture
+def recorder(monkeypatch):
+    """A mail login made of example values and a recorder in place of Gmail."""
+    import time
+
+    MailRecorder.calls, MailRecorder.fail_first = [], 0
+    monkeypatch.setattr(m.smtplib, "SMTP_SSL", MailRecorder)
+    monkeypatch.setenv("GMAIL_ADDRESS", "bot@example.test")
+    monkeypatch.setenv("GMAIL_APP_PASSWORD", "not-a-real-password")
+    monkeypatch.setenv("RECIPIENTS", "one@example.test, two@example.test")
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    return MailRecorder

@@ -1,6 +1,8 @@
-# Lower bounds are the versions the bot was written against; the upper bounds
-# stop a new major version from being picked up unseen by a job that holds the
-# mail login (one run once resolved a new pandas that way).
+# Lower bounds are the versions the bot was written against. The upper bounds
+# stop a new major version of a library from being picked up unseen by a job
+# that holds the mail login: nothing here was pinned before, and one run
+# resolved a new major version of pandas (3.x) on the day it was installed.
+# pandas is yfinance's; the bot reads the tables yfinance returns.
 yfinance>=0.2.40,<2
 feedparser>=6.0.11,<7
-pandas<3
+pandas<4

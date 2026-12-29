@@ -29,7 +29,9 @@ def day(text: str) -> dt.date:
     ("^GSPC", "2026-12-02", "2026-12-02 23:30", "close"),      # the US recap's own slot: after the close
     ("^GSPC", "2026-12-02", "2026-12-02 17:00", "live"),       # the Europe recap's slot: New York is at noon
     ("^GSPC", "2026-12-01", "2026-12-02 12:00", "close"),      # before the open: yesterday's close is the latest
-    ("^GSPC", "2026-12-02", "2026-12-02 21:10", "live"),       # ten minutes after the bell: not yet taken as final
+    ("^GSPC", "2026-12-02", "2026-12-02 20:59", "live"),       # one minute before the bell
+    ("^GSPC", "2026-12-02", "2026-12-02 21:00", "settling"),   # the bell: not yet taken as final
+    ("^GSPC", "2026-12-02", "2026-12-02 21:19", "settling"),
     ("^GSPC", "2026-12-02", "2026-12-02 21:20", "close"),
     # a weekend
     ("^GSPC", "2026-12-04", "2026-12-05 12:00", "close"),
@@ -42,15 +44,24 @@ def day(text: str) -> dt.date:
     # Asia at 06:38 UTC on a Tuesday
     ("^HSI", "2026-12-29", "2026-12-29 06:38", "live"),        # 14:38 in Hong Kong
     ("^TWII", "2026-12-29", "2026-12-29 06:38", "close"),      # Taipei shut at 13:30
-    ("^N225", "2026-12-29", "2026-12-29 06:38", "live"),       # 15:38 in Tokyo: inside the 20 minutes after the bell
+    ("^N225", "2026-12-29", "2026-12-29 06:38", "settling"),   # 15:38 in Tokyo: inside the 20 minutes after the bell
     ("^N225", "2026-12-29", "2026-12-29 06:50", "close"),
     # Sydney is already in tomorrow when the US recap goes out
     ("^AXJO", "2026-12-29", "2026-12-28 23:30", "live"),
     ("^AXJO", "2026-12-28", "2026-12-28 23:30", "close"),
     # summer time: 16:30 in London is 15:30 UTC
-    ("^FTSE", "2026-07-01", "2026-07-01 15:45", "live"),
+    ("^FTSE", "2026-07-01", "2026-07-01 15:25", "live"),
+    ("^FTSE", "2026-07-01", "2026-07-01 15:45", "settling"),
     ("^FTSE", "2026-07-01", "2026-07-01 16:00", "close"),
-    ("^FTSE", "2026-12-02", "2026-12-02 16:45", "live"),       # winter: 16:45 UTC is 16:45 in London
+    ("^FTSE", "2026-12-02", "2026-12-02 16:25", "live"),       # winter: London is on UTC
+    ("^FTSE", "2026-12-02", "2026-12-02 16:45", "settling"),
+    ("^FTSE", "2026-12-02", "2026-12-02 17:00", "close"),      # the Europe recap's slot
+    # the STOXX indices are computed until 18:00 in Frankfurt, which in winter is the Europe slot itself
+    ("^STOXX", "2026-12-02", "2026-12-02 16:59", "live"),
+    ("^STOXX", "2026-12-02", "2026-12-02 17:00", "settling"),
+    ("^STOXX", "2026-12-02", "2026-12-02 17:20", "close"),
+    ("^STOXX", "2026-07-01", "2026-07-01 17:00", "close"),     # summer: 19:00 in Frankfurt
+    ("^GDAXI", "2026-12-02", "2026-12-02 17:00", "close"),     # Xetra shut at 17:30: 30 minutes ago
     # the yield indices stop an hour before the stock market
     ("^TNX", "2026-12-02", "2026-12-02 20:30", "close"),
     # no close to wait for
@@ -95,6 +106,9 @@ def test_the_heading_says_close_only_when_every_row_is_one():
     assert m.heading_for("Europe", [dax, ftse]) == "Europe"
     assert m.heading_for("Asia-Pacific", [hsi]) == "Asia-Pacific"
     assert m.row_mark(hsi) == "still trading"
+    nikkei = row("Nikkei 225 (Japan)", "^N225", 60707.72, 59946.0, "2026-12-29", now)     # 15:38 in Tokyo
+    assert m.row_mark(nikkei) == "just closed, may not be final"
+    assert m.heading_for("Asia-Pacific", [nikkei]) == "Asia-Pacific"
     nothing = {"name": "x", "ticker": "^GDAXI", "last": None, "prev": None, "asof": None, "status": None}
     assert m.heading_for("Europe", [dax, nothing]) == "Europe (close)"      # a row without a figure claims nothing
 
@@ -144,7 +158,11 @@ def test_the_europe_email_does_not_call_a_moving_us_price_a_prior_close():
     assert "  S&P 500: 7,400.00  (+0.27%)  [still trading]" in text
     # 17:00 UTC is 18:00 in Frankfurt: Xetra shut at 17:30, the STOXX indices are computed until 18:00
     assert "  DAX (Germany): 26,454.58  (+0.57%)\n" in text
-    assert "  STOXX Europe 600: 661.52  (+0.68%)  [still trading]" in text
+    assert "  STOXX Europe 600: 661.52  (+0.68%)  [just closed, may not be final]" in text
+    assert "STOXX Europe 600 (just closed, may not be final) 661.52 (+0.68%)" in text       # the snapshot line
+    assert "\nEUROPE & UK\n" in text                          # one row is not a close yet: no "(close)"
+    html = m.build_html(data, "Wednesday, December 02, 2026 (UK & Europe close)", "europe")
+    assert "STOXX Europe 600 <span" in html and "· just closed, may not be final</span>" in html
 
 
 def test_an_older_close_is_not_one_of_todays_movers_and_is_dated_in_the_snapshot():

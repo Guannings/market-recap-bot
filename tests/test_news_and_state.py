@@ -58,6 +58,8 @@ def test_a_headline_that_names_a_blocked_outlet_is_not_a_story_from_it(monkeypat
     ("https://www.cnbc.com/2026/12/01/china-caixin-pmi-beats-forecasts.html", False),
     ("https://www.bbc.co.uk/news/articles/grok-probe-widens", False),
     ("https://www.cnbc.com/2026/12/01/x.com-adds-payments.html", False),
+    ("https://www.theguardian.com/technology/x.com/2026/dec/01/a-story", False),
+    ("https://www.cnbc.com/2026/12/01/a-story.html?utm_source=t.co", False),      # where a reader came from
     ("https://www.theguardian.com/business/2026/dec/01/benzinga-sold", False),
     # opinion sections are told by what follows the site's name
     ("https://www.theguardian.com/commentisfree/2026/dec/01/a-column", True),
@@ -75,6 +77,18 @@ def test_the_crypto_desks_get_the_same_reading(monkeypatch):
     ]})
     titles = [h["title"] for h in m.fetch_crypto_news()]
     assert titles == ["SEC opens review of spot bitcoin ETF rule after X.com filing"]
+
+
+def test_the_encryption_watch_gets_the_same_reading(monkeypatch):
+    ars = "https://arstechnica.com/security/feed/"
+    assert ars in m.WATCH_EXPERT_FEEDS
+    feeds(monkeypatch, {ars: [
+        entry("Researchers say Grok helped find a flaw in ECDSA signatures", "https://arstechnica.com/security/2026/12/ecdsa/"),
+        entry("New attack breaks RSA keys, cryptographers warn", "https://x.com/someone/status/1"),
+    ]})
+    found = m.fetch_encryption_watch()
+    assert [(h["title"], h["kind"]) for h in found] == [
+        ("Researchers say Grok helped find a flaw in ECDSA signatures", "expert")]
 
 
 # ----------------------------- where a story is filed ------------------------
@@ -153,4 +167,4 @@ def test_the_dependency_ranges_have_a_ceiling():
     import pathlib
     lines = [line.strip() for line in (pathlib.Path(m.__file__).parent / "requirements.txt").read_text().splitlines()
              if line.strip() and not line.startswith("#")]
-    assert lines == ["yfinance>=0.2.40,<2", "feedparser>=6.0.11,<7", "pandas<3"]
+    assert lines == ["yfinance>=0.2.40,<2", "feedparser>=6.0.11,<7", "pandas<4"]

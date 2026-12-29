@@ -14,42 +14,6 @@ import market_recap as m
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
-class Recorder:
-    """Stands in for smtplib.SMTP_SSL and writes down what it was asked to do."""
-
-    calls: list = []
-    fail_first = 0
-
-    def __init__(self, host, port, timeout=None, context=None):
-        type(self).calls.append(("connect", host, port, timeout, context))
-        if len([c for c in type(self).calls if c[0] == "connect"]) <= type(self).fail_first:
-            raise OSError("connection refused")
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def login(self, user, password):
-        type(self).calls.append(("login", user, password))
-
-    def sendmail(self, sender, to, text):
-        type(self).calls.append(("sendmail", sender, tuple(to), text))
-
-
-@pytest.fixture
-def recorder(monkeypatch):
-    Recorder.calls, Recorder.fail_first = [], 0
-    monkeypatch.setattr(m.smtplib, "SMTP_SSL", Recorder)
-    monkeypatch.setenv("GMAIL_ADDRESS", "bot@example.test")
-    monkeypatch.setenv("GMAIL_APP_PASSWORD", "not-a-real-password")
-    monkeypatch.setenv("RECIPIENTS", "one@example.test, two@example.test")
-    import time
-    monkeypatch.setattr(time, "sleep", lambda seconds: None)
-    return Recorder
-
-
 def test_the_login_goes_over_a_connection_that_checks_the_server(recorder):
     """smtplib.SMTP_SSL with no `context` checks neither the certificate nor the name on it
     (Python gives it an unverified one). The Gmail address and app password went out over that."""
@@ -124,3 +88,27 @@ def test_the_python_inside_the_scripts_and_the_workflow_still_compiles():
         compile(textwrap.dedent(snippet), "recap.yml (embedded)", "exec")
         found += 1
     assert found >= 5
+
+
+def test_no_address_is_printed_by_a_send(recorder, capsys):
+    """On GitHub the run's log is public, and only a text equal to a whole secret is hidden
+    there: "a@x, b@y" printed with a space is not the secret "a@x,b@y"."""
+    m.send_email("s", "t", "<p>h</p>")
+    out = capsys.readouterr()
+    assert out.out == "Sent to 2 recipients.\n"
+    assert "@" not in out.out + out.err
+
+
+def test_a_refusal_that_names_an_address_is_printed_without_it(recorder, capsys, monkeypatch):
+    import smtplib
+
+    def refuse(self, sender, to, text):
+        raise smtplib.SMTPRecipientsRefused({"one@example.test": (550, b"5.1.1 no such user one@example.test")})
+
+    monkeypatch.setattr(recorder, "sendmail", refuse)
+    with pytest.raises(SystemExit) as stop:
+        m.send_email("s", "t", "<p>h</p>")
+    printed = capsys.readouterr().err + str(stop.value)
+    assert "@" not in printed and "example.test" not in printed
+    assert printed.count("<address>") >= 4 and "550" in printed          # what went wrong is still there
+    assert m._no_addresses("to a.b+c@mail.example.co.uk and x_y@z.io now") == "to <address> and <address> now"
