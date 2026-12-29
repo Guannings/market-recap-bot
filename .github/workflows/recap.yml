@@ -2,9 +2,10 @@ name: Market Recap Email
 
 on:
   schedule:
-    # GitHub Actions cron is UTC — and best-effort. Since late August 2026 GitHub
-    # has been starting scheduled runs hours late (this repo: 5–21h) and dropping
-    # some, so a cron line no longer means "run at this time".
+    # GitHub Actions cron is UTC — and best-effort. This repository's two fixed
+    # times started a median of two hours late from their first weeks (June
+    # 2026) and more than half a day late in the last one (the measured record
+    # is in the README), so a cron line does not mean "run at this time".
     #
     # This workflow therefore POLLS. Every run asks the script which recap is due
     # right now (SESSION_SLOTS_UTC in market_recap.py):

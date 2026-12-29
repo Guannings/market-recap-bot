@@ -56,8 +56,9 @@ keyword match, so it nominates candidates — it does not judge them.
 **News selection is ranked, not just chronological.** Every admitted headline gets
 a keyword score: 6 points for a market-wrap title, 3 for each central-bank,
 macro-data or big-move term (CPI, payrolls, GDP, "rate cut", "selloff"), 1.5 for
-each company-news term (earnings, merger), 1 for each of 18 very large companies it
-names, and up to 2 for freshness. Near-duplicate stories (the same event carried by
+each company-news term (earnings, merger), 1 for each very large company's name in
+it (a list of 18 names; Alphabet and Google are both on it), and up to 2 for
+freshness. Near-duplicate stories (the same event carried by
 several outlets) are collapsed to the highest-scored headline. The score counts
 words; it does not measure what moved a market.
 
@@ -184,20 +185,27 @@ starts without giving it a machine, runs no step and so sends no alert.
 Measured on this repository's public run list, 253 runs from 23 June to
 7 December 2026:
 
-- **Two fixed times** (17:00 and 23:30 UTC, to 3 December): 200 of the 234
-  scheduled runs started more than an hour after their slot. The median was at
-  least 2 h 04 min; by month it went from 47 min in August, the lowest, to
-  4 h 52 min in November. The latest run started at least 14.8 hours late, and at
-  least 2 of the 236 slots got no run.
-- **Polling** (4 to 7 December): the cron lines asked for 161 runs in three and a
-  half days. GitHub started 13.
+- **Two fixed times** (17:00 and 23:30 UTC, to 3 December): GitHub started 234
+  runs for the 236 slots. 200 of the 234 started more than an hour after their
+  slot. The median was at least 2 h 04 min; by month it went from 47 min in
+  August, the lowest, to 4 h 52 min in November. The latest run started at least
+  14.8 hours late.
+- **Polling** (4 to 7 December): the cron lines asked for 161 runs in 79.5
+  hours. GitHub started 13. The first two of them started 12.1 and 16.4 hours
+  after the last fixed slot, so they may be late runs of the old lines.
 - 246 of the 247 scheduled runs succeeded once started. The other one, on
   6 August, was never given a machine.
 
 The list does not say which slot a run belongs to, so each run is measured
 against the latest slot before it, which can only understate the delay: these are
-lower bounds. Recompute them with `python schedule_record/schedule_record.py`
-(the list as saved on 29 December 2026 is next to the script).
+lower bounds. A run's log says more: it shows which of the two cron lines started
+the run. GitHub keeps logs for 90 days, and on 29 December it still had them for
+92 of these runs (30 September to 3 December). Measured against the latest slot
+of its own time, each of the 92 started more than an hour late, the median at
+least 4 h 27 min and the latest at least 22.7 hours. Whether the two slots without
+a run were dropped, or their runs started after the switch to polling, the record
+cannot say. Recompute all of it with `python schedule_record/schedule_record.py`
+(the list and the cron lines as saved on 29 December 2026 are next to the script).
 
 #### The repair loop
 
@@ -347,7 +355,9 @@ $$\Delta_{\text{bps}} = \left(y - y_{\text{prev}}\right) \times 100$$
 - Crypto numbers: tickers in `CRYPTO_QUOTES`, on-chain metrics in
   `ONCHAIN_METRICS`, calendar releases in `CALENDAR_RELEASES`. Every source is
   optional: one that fails is left out and the recap is still sent. Switch the
-  whole numbers block off with `CRYPTO_MARKET=0`.
+  whole numbers block off with `CRYPTO_MARKET=0`. For the scheduled runs on
+  GitHub, `CRYPTO_MARKET` is a repository **variable** like `ENCRYPTION_WATCH`,
+  and `FRED_API_KEY` a repository **secret**.
 
 ## Tests
 

@@ -28,10 +28,11 @@ def load(path, name):
 
 def test_the_schedule_record_is_what_the_saved_run_list_gives():
     sr = load(ROOT / "schedule_record" / "schedule_record.py", "schedule_record")
-    rec = sr.record(json.loads(sr.SAVED.read_text()))
+    rec = sr.record(json.loads(sr.SAVED.read_text()), json.loads(sr.SAVED_LINES.read_text()))
     assert f"{rec['runs']} runs from 23 June to 7 December 2026" in FLAT
     assert (rec["first"].date(), rec["last"].date()) == (dt.date(2026, 6, 23), dt.date(2026, 12, 7))
-    assert f"{rec['over_an_hour']} of the {rec['fixed_runs']} scheduled runs started more than an hour after their slot" in FLAT
+    assert f"GitHub started {rec['fixed_runs']} runs for the {rec['fixed_slots']} slots" in FLAT
+    assert f"{rec['over_an_hour']} of the {rec['fixed_runs']} started more than an hour after their slot" in FLAT
     assert f"The median was at least {sr.hm(rec['median_minutes'])};" in FLAT
     months = rec["median_minutes_by_month"]
     full = {k: v for k, v in months.items() if rec["runs_by_month"][k] >= 10}       # December has four runs
@@ -40,9 +41,20 @@ def test_the_schedule_record_is_what_the_saved_run_list_gives():
     assert (f"from {sr.hm(full[low]).replace('0 h ', '')} in August, the lowest, to "
             f"{sr.hm(full[high])} in November") in FLAT
     assert f"at least {rec['latest_hours']:.1f} hours late" in FLAT
-    assert f"at least {rec['slots_without_a_run_at_least']} of the {rec['fixed_slots']} slots got no run" in FLAT
-    assert f"the cron lines asked for {rec['polling_asked_for']} runs" in FLAT
+    # how many slots got no run cannot be read from the list (see the script's own note): the page does not say
+    assert "got no run" not in FLAT and "slots_without" not in (ROOT / "schedule_record" / "schedule_record.py").read_text()
+    assert "Whether the two slots without a run were dropped" in FLAT and rec["fixed_slots"] - rec["fixed_runs"] == 2
+    assert f"the cron lines asked for {rec['polling_asked_for']} runs in {rec['polling_hours']:.1f} hours" in FLAT
     assert f"GitHub started {rec['polling_runs']}." in FLAT
+    first, second = rec["first_polls_after_last_slot_hours"]
+    assert f"The first two of them started {first:.1f} and {second:.1f} hours after the last fixed slot" in FLAT
+    # the runs whose log names the cron line
+    assert (rec["named_runs"], rec["named_first_number"], rec["named_last_number"]) == (92, 149, 240)
+    assert (rec["named_first"].date(), rec["named_last"].date()) == (dt.date(2026, 9, 30), dt.date(2026, 12, 3))
+    assert f"{rec['named_runs']} of these runs (30 September to 3 December)" in FLAT
+    assert rec["named_over_an_hour"] == rec["named_runs"]
+    assert (f"each of the {rec['named_runs']} started more than an hour late, the median at least "
+            f"{sr.hm(rec['named_median_minutes'])} and the latest at least {rec['named_latest_hours']:.1f} hours") in FLAT
     assert f"{rec['scheduled_ok']} of the {rec['scheduled']} scheduled runs succeeded once started" in FLAT
     assert rec["scheduled_failed"] == [71] and rec["by_hand"] == 6
 
@@ -56,6 +68,14 @@ def test_the_schedule_record_measures_what_it_says():
     rec = sr.record(runs)
     assert (rec["scheduled"], rec["by_hand"], rec["fixed_runs"], rec["polling_runs"]) == (2, 1, 2, 0)
     assert rec["median_minutes"] == 75.0 and rec["latest_hours"] == 2.0 and rec["over_an_hour"] == 1
+    assert rec["named_runs"] == 0
+    # with the cron line from the log, a run is held against the latest slot of ITS time: run 1, started at 17:30
+    # by the 23:30 line, belongs to the evening before at the latest
+    rec = sr.record(runs, {"1": "30 23 * * 1-5", "2": "30 23 * * 1-5"})
+    assert rec["named_runs"] == 2 and rec["named_latest_hours"] == 18.0 and rec["named_median_minutes"] == 600.0
+    assert rec["named_over_an_hour"] == 2 and (rec["named_first_number"], rec["named_last_number"]) == (1, 2)
+    assert rec["median_minutes"] == 75.0                                         # the list-only figures do not move
+    assert sr.slot_at_or_before(sr.when("2026-06-23T17:30:00Z"), [(23, 30)]) == sr.when("2026-06-22T23:30:00Z")
     assert sr.slot_at_or_before(sr.when("2026-06-27T10:00:00Z")) == sr.when("2026-06-26T23:30:00Z")      # a Saturday
     assert len(sr.slots_between(sr.when("2026-06-22T00:00:00Z"), sr.when("2026-06-29T00:00:00Z"))) == 10
     # one hour of polling: minutes 7 and 37, and the 17:00 slot on a weekday
@@ -116,10 +136,12 @@ def test_the_ranking_is_the_one_described():
     assert score("cpi") == 3.0 and score("payrolls and gdp") == 6.0 and score("rate cut after selloff") == 6.0
     assert score("earnings") == 1.5 and score("merger") == 1.5
     assert score("nvidia") == 1.0 and len(m.BIGCAP_TERMS) == 18
+    assert {"alphabet", "google"} <= set(m.BIGCAP_TERMS) and score("alphabet's google") == 2.0
     assert score("a quiet day", age=0.0) == 2.0 and score("a quiet day", age=48.0) == 0.0
     assert ("6 points for a market-wrap title, 3 for each central-bank, macro-data or big-move term "
             '(CPI, payrolls, GDP, "rate cut", "selloff"), 1.5 for each company-news term (earnings, merger), '
-            "1 for each of 18 very large companies it names, and up to 2 for freshness") in FLAT
+            "1 for each very large company's name in it (a list of 18 names; Alphabet and Google are both on it), "
+            "and up to 2 for freshness") in FLAT
 
 
 def test_the_notices_and_the_files_named_exist():

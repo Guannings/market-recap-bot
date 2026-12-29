@@ -1191,9 +1191,11 @@ def drop_seen(items, sent):
 # ----------------------------------------------------------------------------
 # Scheduling: which recap is due NOW.
 #
-# GitHub's `schedule` trigger is best-effort, and since late August 2026 it has
-# been starting runs hours late (this repo: 5-21h) and dropping some. So the
-# workflow no longer trusts WHEN it was started. It polls every 30 minutes and
+# GitHub's `schedule` trigger is best-effort. This repository's two fixed cron
+# times started a median of two hours late from their first weeks (June 2026),
+# and more than half a day late in the last one (the measured record is in the
+# README and in schedule_record/). So the workflow does not trust WHEN it was
+# started. It polls every 30 minutes and
 # asks this script which recap is due at that moment; whichever poll arrives
 # first after a slot sends that slot's recap, exactly once.
 #
