@@ -72,9 +72,11 @@ BLOCKED_SOURCE_SUBSTRINGS = [
     "finbold", "cryptopotato", "bitcoinist", "newsbtc",
     "coinspeaker", "ambcrypto", "beincrypto", "cryptoslate", "dailyhodl",
     "coingape", "cryptonews", "coinpedia",
-    # opinion/commentary columns (not market news reporting)
-    "commentisfree", "/opinion/", "/opinion-", "/columnists/",
 ]
+
+# Opinion and commentary sections (not market news reporting), by the part of
+# the address after the site's name.
+BLOCKED_PATH_PARTS = ["commentisfree", "/opinion/", "/opinion-", "/columnists/"]
 
 # ----------------------------------------------------------------------------
 # What to pull. Yahoo Finance tickers.
@@ -521,8 +523,24 @@ _BLOCKED_DOMAIN_RE = _domain_pattern(BLOCKED_DOMAINS)
 
 
 def _blocked(text: str) -> bool:
+    """True when `text`, a story's link or its publisher's name, is a blocked source.
+
+    In a link the publishers are looked for in the site's name only, and the
+    opinion sections in what follows it. The words of a headline end up in a
+    link ("cnbc.com/2026/12/01/china-caixin-pmi-beats-forecasts.html"), and a
+    story that names a blocked outlet is not a story from it."""
     t = (text or "").lower()
-    if any(b in t for b in BLOCKED_SOURCE_SUBSTRINGS):
+    if "://" in t:
+        from urllib.parse import urlsplit
+        try:
+            parts = urlsplit(t)
+            host, path = parts.netloc, parts.path
+        except ValueError:                  # not an address anyone could open
+            return True
+        return (any(b in host for b in BLOCKED_SOURCE_SUBSTRINGS)
+                or bool(_BLOCKED_DOMAIN_RE.search(host))
+                or any(b in path for b in BLOCKED_PATH_PARTS))
+    if any(b in t for b in BLOCKED_SOURCE_SUBSTRINGS + BLOCKED_PATH_PARTS):
         return True
     return bool(_BLOCKED_DOMAIN_RE.search(t))
 
@@ -739,6 +757,14 @@ REGION_KEYWORDS = {
     "Japan & Korea": ["japan", "japanese", "tokyo", "nikkei", "yen", "boj",
                        "korea", "korean", "south korea", "seoul", "kospi"],
     "Australia": ["australia", "australian", "asx", "sydney"],
+    # These three had no bucket, so a story about them was filed under the home
+    # region of whichever feed carried it (a BBC story on China's exports came
+    # out under "United Kingdom").
+    "China, Taiwan & India": ["china", "chinese", "beijing", "shanghai", "shenzhen",
+                              "hong kong", "yuan", "renminbi", "pboc", "hang seng",
+                              "taiwan", "taiwanese", "taipei", "taiex",
+                              "india", "indian", "indians", "mumbai", "new delhi",
+                              "rupee", "rupees", "nifty", "sensex", "rbi"],
     "Middle East": ["iran", "iranian", "israel", "israeli", "saudi", "gulf",
                     "hormuz", "tehran", "opec+"],
 }
@@ -747,15 +773,17 @@ REGION_KEYWORDS = {
 _US_RE = re.compile(r"(?<![A-Za-z])(?:USA|U\.S\.A\.|U\.S\.|US)(?![A-Za-z])")
 
 REGION_ORDER = ["Global", "United States", "United Kingdom", "Europe",
-                "Japan & Korea", "Middle East", "Australia", "Other"]
+                "Japan & Korea", "China, Taiwan & India", "Middle East",
+                "Australia", "Other"]
 
 # Which regions each email shows AND in what order (top = highest priority), so
 # the EU email leads with Europe and the US email leads with the US. "Global" +
 # "Middle East" (macro/oil) appear in both, but below the home regions.
 SESSION_REGIONS = {
-    "europe": ["Europe", "United Kingdom", "Global", "Middle East"],
-    "us": ["United States", "Global", "Japan & Korea", "Australia",
-           "Middle East", "Other"],
+    "europe": ["Europe", "United Kingdom", "Global", "Middle East",
+               "China, Taiwan & India"],
+    "us": ["United States", "Global", "Japan & Korea", "China, Taiwan & India",
+           "Australia", "Middle East", "Other"],
 }
 
 # Per-region caps so no bucket runs away. Home regions get generous caps; shared
@@ -763,6 +791,7 @@ SESSION_REGIONS = {
 REGION_CAPS = {
     "United States": 12, "United Kingdom": 10, "Europe": 12,
     "Global": 5, "Middle East": 3, "Japan & Korea": 4, "Australia": 3, "Other": 4,
+    "China, Taiwan & India": 4,
 }
 
 # Major companies -> home region, used when a headline names a firm but no
@@ -785,6 +814,9 @@ COMPANY_REGION = {
                        "panasonic", "samsung", "hyundai", "kia", "sk hynix", "lg"],
     "Australia": ["bhp", "fortescue", "qantas", "commonwealth bank", "woolworths",
                   "westpac"],
+    "China, Taiwan & India": ["tsmc", "foxconn", "mediatek", "alibaba", "tencent",
+                              "byd", "huawei", "xiaomi", "reliance", "infosys",
+                              "adani"],
     "Middle East": ["aramco"],
 }
 
@@ -792,7 +824,7 @@ COMPANY_REGION = {
 # Real equity markets. Middle East is a secondary (oil/geopolitics) tag: a story
 # about the ECB that also mentions Iran should stay European, not become "Global".
 PRIMARY_REGIONS = {"United States", "United Kingdom", "Europe",
-                   "Japan & Korea", "Australia"}
+                   "Japan & Korea", "Australia", "China, Taiwan & India"}
 
 
 def classify_region(title: str) -> str:
@@ -961,7 +993,12 @@ def fetch_headlines(limit=8):
                 link = getattr(entry, "link", "")
                 title = getattr(entry, "title", "").strip()
                 src = getattr(getattr(entry, "source", None), "title", "") or feed_src
-                if not title or _blocked(link) or _blocked(src) or _blocked(title):
+                # The source policy is about who published a story: its link and
+                # its publisher. It also ran on the headline, which dropped any
+                # story that merely named a blocked outlet ("China's Caixin PMI
+                # beats forecasts", from CNBC). Every feed here is a publisher's
+                # own, so no headline carries another outlet's name as its source.
+                if not title or _blocked(link) or _blocked(src):
                     continue
                 if not _is_market_news(title, url in TRUSTED_FEEDS):  # relax gate for EU desks
                     continue
@@ -1125,7 +1162,10 @@ def due_sessions(now, state):
         prev = state["sent"].get(session)
         if prev is not None and prev >= slot:
             continue                                  # already sent
-        limit = BOOTSTRAP_LATE_HOURS if prev is None else MAX_LATE_HOURS[session]
+        # The short first-run window is for a bot with no history at all. It was
+        # applied per session: a record holding only a US send left the Europe
+        # recap 2 hours where it should have had 6, and a late one was dropped.
+        limit = MAX_LATE_HOURS[session] if state["sent"] else BOOTSTRAP_LATE_HOURS
         if late_h > limit:
             continue                                  # too old to be worth sending
         a_slot, a_n = state["attempts"].get(session, (None, 0))
@@ -1205,7 +1245,7 @@ def fetch_crypto_news(max_age_hours=CRYPTO_MAX_AGE_HOURS):
                 link = getattr(entry, "link", "")
                 title = getattr(entry, "title", "").strip()
                 src = getattr(getattr(entry, "source", None), "title", "") or feed_src
-                if not title or _blocked(link) or _blocked(src) or _blocked(title):
+                if not title or _blocked(link) or _blocked(src):    # sources, not headlines: see fetch_headlines
                     continue
                 if _crypto_junk_link(link):
                     continue
@@ -1563,7 +1603,7 @@ def fetch_encryption_watch(max_age_hours=WATCH_MAX_AGE_HOURS):
             for entry in feed.entries:
                 link = getattr(entry, "link", "")
                 title = getattr(entry, "title", "").strip()
-                if not title or _blocked(link) or _blocked(feed_src) or _blocked(title):
+                if not title or _blocked(link) or _blocked(feed_src):   # sources, not headlines
                     continue
                 # Undated items are skipped: without a date there is no telling
                 # a new statement from one that has sat in the feed for a year.
@@ -1790,18 +1830,29 @@ def rates_table(rows):
     )
 
 
+def _headline_li(h):
+    """One headline as a list item. A feed's title and link are text from
+    someone else's server: they are escaped, and only an http(s) address
+    becomes a link."""
+    import html as _html
+    title = _html.escape(h["title"])
+    link = str(h.get("link") or "")
+    if link.lower().startswith(("http://", "https://")):
+        title = (f'<a href="{_html.escape(link, quote=True)}" '
+                 f'style="color:#2c5fb3;text-decoration:none">{title}</a>')
+    return f'<li style="margin-bottom:5px">{title}</li>'
+
+
 def headlines_html(items, order=None):
+    import html as _html
     if not items:
         return '<div style="font-size:13px;color:#777">No new market headlines since the last recap.</div>'
     out = ""
     for region, group in group_news(items, order):
-        li = "".join(
-            f'<li style="margin-bottom:5px"><a href="{h["link"]}" style="color:#2c5fb3;text-decoration:none">{h["title"]}</a></li>'
-            for h in group
-        )
+        li = "".join(_headline_li(h) for h in group)
         out += (
             f'<div style="font-weight:600;font-size:13px;color:#444;'
-            f'text-transform:uppercase;letter-spacing:.04em;margin:12px 0 4px">{region}</div>'
+            f'text-transform:uppercase;letter-spacing:.04em;margin:12px 0 4px">{_html.escape(region)}</div>'
             f'<ul style="font-size:14px;margin:0;padding-left:18px">{li}</ul>'
         )
     return out + '<div style="margin-bottom:14px"></div>'

@@ -1,2 +1,6 @@
-yfinance>=0.2.40
-feedparser>=6.0.11
+# Lower bounds are the versions the bot was written against; the upper bounds
+# stop a new major version from being picked up unseen by a job that holds the
+# mail login (one run once resolved a new pandas that way).
+yfinance>=0.2.40,<2
+feedparser>=6.0.11,<7
+pandas<3
