@@ -88,10 +88,12 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # Commit the two record files and push them. Fails when the push is refused.
+          # Commit the record of an attempt and push it. Fails when the push is
+          # refused, and when there is nothing to push (then no attempt was
+          # recorded, which must not pass for "recorded").
           save_record() {
-            git add .sent_news.json .last_sent.json
-            if git diff --cached --quiet; then return 0; fi
+            git add .last_sent.json
+            if git diff --cached --quiet; then return 1; fi
             git commit -q -m "state: $1 [skip ci]"
             for try in 1 2 3; do
               if git push -q; then return 0; fi
@@ -146,7 +148,10 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add .sent_news.json .last_sent.json
+          for FILE in .sent_news.json .last_sent.json; do
+            # (the list of stories does not exist before the first recap has gone out)
+            if [ -e "$FILE" ]; then git add "$FILE"; fi
+          done
           if git diff --cached --quiet; then
             echo "No state change to commit."
             exit 0

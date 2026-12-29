@@ -44,7 +44,7 @@ fi
 case " $* " in
   *" --due "*) cat "$STUB/due" 2>/dev/null; exit 0 ;;
   *" --count-attempt "*)
-    echo "attempt $(date +%s%N) $RANDOM" >> .last_sent.json
+    if [ ! -f "$STUB/count_writes_nothing" ]; then echo "attempt $(date +%s%N) $RANDOM" >> .last_sent.json; fi
     exit 0 ;;
 esac
 echo "$3" >> "$STUB/sends.log"     # market_recap.py --session NAME ...
@@ -305,6 +305,36 @@ def test_when_the_repository_refuses_the_record_nothing_is_sent(runner):
         assert done.returncode != 0 and "nothing is sent" in done.stdout
         runner.git("reset", "-q", "--hard", "origin/main")       # the next poll is a fresh checkout
     assert runner.sends == [] and runner.pushed == ["start"]
+
+
+def test_an_attempt_that_left_no_mark_in_the_record_is_not_taken_as_recorded(runner):
+    """Nothing to commit used to count as "saved": the send would then go ahead on an unproven push."""
+    (runner.stub / "count_writes_nothing").write_text("")
+    done = runner.step(SEND)
+    assert done.returncode != 0 and "nothing is sent" in done.stdout
+    assert runner.sends == [] and runner.pushed == ["start"]
+
+
+def test_only_the_slot_record_is_needed_to_count_an_attempt(runner):
+    """A repository that does not hold the list of sent stories yet (it is written by the first send)."""
+    runner.git("rm", "-q", ".sent_news.json")
+    runner.git("-c", "user.name=test", "-c", "user.email=test@example.test", "commit", "-q", "-m", "no stories yet")
+    runner.git("push", "-q")
+    done = runner.step(SEND)
+    assert done.returncode == 0, done.stderr
+    assert runner.sends == ["us"] and runner.pushed[0] == "state: attempt at the us recap [skip ci]"
+
+
+def test_the_final_record_is_kept_when_there_is_no_list_of_stories_yet(runner):
+    runner.git("rm", "-q", ".sent_news.json")
+    runner.git("-c", "user.name=test", "-c", "user.email=test@example.test", "commit", "-q", "-m", "no stories yet")
+    runner.git("push", "-q")
+    (runner.work / ".last_sent.json").write_text('{"sent": {"us": "x"}}\n')
+    done = runner.step(PERSIST)
+    assert done.returncode == 0, done.stderr
+    assert runner.pushed[0] == "state: update sent-news de-dup [skip ci]"
+    done = runner.step(PERSIST)                          # and with nothing new, nothing is committed
+    assert done.returncode == 0 and "No state change to commit." in done.stdout and len(runner.pushed) == 3
 
 
 def test_both_sessions_are_sent_when_both_are_due(runner):
