@@ -200,3 +200,83 @@ def test_only_an_http_address_becomes_a_link_in_every_list():
         assert ">Exchange &lt;hacked&gt;</a>" in html
     flagged = m.watch_html([dict(good, flag=True)])
     assert 'style="color:#2c5fb3;text-decoration:none;font-weight:600;"' in flagged
+
+
+# ----------------------------- text and numbers from other servers ---------
+
+
+def test_the_fear_and_greed_label_cannot_bring_markup_into_the_email():
+    """The label went into the snapshot as it came (the table further down escaped it)."""
+    payload = readings((0, 12), (7, 17))
+    payload["data"][0]["value_classification"] = ('<a href="https://evil.example/">Extreme Fear</a>'
+                                                  '<img src="https://evil.example/p.gif">')
+    fng = m.parse_fng(payload, TODAY)
+    assert fng["label"] == "a hrefhttpsevilexamp"              # letters and spaces, cut at 20: no markup left
+    # and whatever a label held, both places escape it
+    cx = {"quotes": [], "fng": {"value": 12, "label": '<img src=x onerror="a()"> & Fear', "week_ago": 17}}
+    html = m.build_html(recap(cx), "d", "us")
+    assert "<img" not in html and "&lt;img src=x onerror=&quot;a()&quot;&gt; &amp; Fear" in html
+    assert html.count("&lt;img") == 2                           # the snapshot and the table
+    assert m.parse_fng(readings((0, 12)), TODAY)["label"] == "Extreme Fear"
+
+
+@pytest.mark.parametrize("value, shown", [("0", True), ("100", True), ("250", False), ("-3", False), ("12.5", False), ("high", False)])
+def test_a_reading_outside_the_scale_is_not_a_reading(value, shown):
+    payload = readings((0, 50), (7, 17))
+    payload["data"][0]["value"] = value
+    assert (m.parse_fng(payload, TODAY) is not None) is shown
+    payload = readings((0, 50), (7, 17))
+    payload["data"][1]["value"] = value                         # the same for the reading of a week ago
+    assert m.parse_fng(payload, TODAY)["week_ago"] == (int(value) if shown else None)
+
+
+@pytest.mark.parametrize("text, number", [("1.5", 1.5), ("-2", -2.0), (3, 3.0), ("NaN", None), ("nan", None), ("inf", None),
+                                          ("-Infinity", None), ("", None), (None, None), ("n/a", None)])
+def test_only_a_finite_number_is_a_figure(text, number):
+    assert m._num(text) == number
+
+
+def test_a_figure_that_is_not_a_number_is_shown_as_missing():
+    rows = [{"asset": a, "time": "2026-12-28T00:00:00.000000000Z", "FlowInExNtv": "NaN", "FlowOutExNtv": "10",
+             "SplyExNtv": "inf", "CapMVRVCur": "0.99"} for a in ("btc", "eth")]
+    oc = m.parse_onchain(rows, TODAY)
+    assert oc["assets"][0]["net_1d"] is None and oc["assets"][0]["exch"] is None and oc["assets"][0]["mvrv"] == 0.99
+    text = "\n".join(m.crypto_market_text({"quotes": [], "onchain": oc}, "us"))
+    assert "nan" not in text.lower() and "inf" not in text.replace("information", "")
+    assert "BTC exchange net flow (1d): n/a" in text
+
+
+@pytest.mark.parametrize("name, label", [
+    ("Consumer Price Index", "CPI"), ("Employment Situation", "Jobs report"), ("Gross Domestic Product", "GDP"),
+    ("Personal Income and Outlays", "PCE inflation"), ("Producer Price Index", "PPI"),
+    ("Advance Monthly Sales for Retail and Food Services", "Retail sales"), ("FOMC Press Release", "FOMC"),
+    ("  consumer  price index ", "CPI"),
+    # other releases whose names only contain one of those (both are real FRED releases)
+    ("Debt to Gross Domestic Product Ratios", None), ("Consumer Price Index Excluding Energy Commodities", None),
+    ("Gross Domestic Product by State", None), ("Median Consumer Price Index", None), ("FOMC Minutes", None), ("", None),
+])
+def test_coming_up_names_a_release_only_by_its_whole_name(name, label):
+    """As a part of the name, "gross domestic product" took "Debt to Gross Domestic Product Ratios" for GDP."""
+    payload = {"release_dates": [{"release_name": name, "date": "2026-12-30"}]}
+    assert m.parse_calendar(payload, TODAY) == ([(dt.date(2026, 12, 30), label)] if label else [])
+
+
+def test_the_whole_email_holds_no_bare_ampersand():
+    import re
+    cx = {"quotes": [{"name": "Bitcoin", "ticker": "BTC-USD", "nd": 2, "last": 100.0, "prev": 99.0, "week": 90.0,
+                      "asof": TODAY, "status": "latest"}],
+          "fng": {"value": 12, "label": "Extreme Fear", "week_ago": 17}, "onchain": onchain(dt.date(2026, 12, 28)),
+          "stable": {"asof": dt.date(2026, 12, 27), "total": 238.8e9, "week_pct": 0.07},
+          "calendar": [(dt.date(2026, 12, 30), "Jobs report")]}
+    data = recap(cx)
+    data["news"] = [{"title": "AT&T and S&P rise", "link": "https://www.cnbc.com/a?x=1&y=2", "region": "United States"}]
+    data["crypto"] = [{"title": "SEC & CFTC agree on rules", "link": "https://www.theblock.co/a?b=1&c=2",
+                       "kind": "Regulation & policy"}]
+    data["watch"] = [{"title": "NSA & CISA name affected algorithms", "link": "https://www.nsa.gov/a?b=1&c=2",
+                      "source": "NSA", "age": 2.0, "kind": "official", "flag": True}]
+    data["eu"] = [{"name": "FTSE 100 (UK)", "ticker": "^FTSE", "last": 1.0, "prev": 1.0, "asof": TODAY, "status": "close"}]
+    for session, label in (("us", "Tuesday, December 29, 2026 (EU + US sessions)"),
+                           ("europe", "Tuesday, December 29, 2026 (UK & Europe close)")):
+        html = m.build_html(data, label, session)
+        assert not re.findall(r"&(?!amp;|nbsp;|lt;|gt;|quot;|#\d+;|#x[0-9a-fA-F]+;)[^ ]{0,12}", html), session
+        assert "S&amp;P 500" in html and "AT&amp;T" in html

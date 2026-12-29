@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import math
 import os
 import re
 import smtplib
@@ -330,15 +331,20 @@ FNG_MAX_AGE_DAYS = 1
 # environment / .env; without it the "Coming up" list is simply left out.
 FRED_DATES_URL = "https://api.stlouisfed.org/fred/releases/dates"
 CALENDAR_DAYS = 7
-# (substring of the FRED release name, label shown)
+# (the FRED release's name in lower case, label shown). The name has to match
+# whole. As a part of the name, "gross domestic product" also took "Debt to
+# Gross Domestic Product Ratios" for GDP, and "consumer price index" took
+# "Consumer Price Index Excluding Energy Commodities" for CPI. The names are
+# those of releases 10, 50, 53, 54, 46, 9 and 101 on
+# fred.stlouisfed.org/releases, read on 29 December 2026.
 CALENDAR_RELEASES = [
     ("consumer price index", "CPI"),
     ("employment situation", "Jobs report"),
     ("gross domestic product", "GDP"),
     ("personal income and outlays", "PCE inflation"),
     ("producer price index", "PPI"),
-    ("advance monthly sales for retail", "Retail sales"),
-    ("fomc", "FOMC"),
+    ("advance monthly sales for retail and food services", "Retail sales"),
+    ("fomc press release", "FOMC"),
 ]
 
 # ----------------------------------------------------------------------------
@@ -1561,11 +1567,13 @@ def _get_json(url, params=None, timeout=12, tries=2):
 
 
 def _num(v):
-    """A float from the API's string numbers, or None."""
+    """A finite float from the API's string numbers, or None. ("NaN" and "inf"
+    are floats to Python and came out as figures: "nan BTC out", "$infbn".)"""
     try:
-        return float(v)
+        x = float(v)
     except (TypeError, ValueError):
         return None
+    return x if math.isfinite(x) else None
 
 
 def _day(iso):
@@ -1718,9 +1726,13 @@ def parse_fng(payload, today=None):
     try:
         first = items[0]
         value = int(first["value"])
-        label = str(first.get("value_classification", "")).strip()
+        # The label is text from someone else's server and goes into the email:
+        # letters and spaces only ("Extreme Fear"), and no longer than that.
+        label = re.sub(r"[^A-Za-z ]", "", str(first.get("value_classification", "")))[:20].strip()
         asof = _unix_day(first.get("timestamp"))
     except Exception:  # noqa: BLE001
+        return None
+    if not 0 <= value <= 100:           # the index runs from 0 to 100; anything else is not a reading
         return None
     if today is not None and (asof is None or (today - asof).days > FNG_MAX_AGE_DAYS):
         return None
@@ -1733,6 +1745,8 @@ def parse_fng(payload, today=None):
         elif len(items) >= 8:           # an answer without times: the eighth reading, as before
             week_ago = int(items[7]["value"])
     except Exception:  # noqa: BLE001
+        week_ago = None
+    if week_ago is not None and not 0 <= week_ago <= 100:
         week_ago = None
     return {"value": value, "label": label, "week_ago": week_ago}
 
@@ -1748,9 +1762,9 @@ def parse_calendar(payload, today, days=CALENDAR_DAYS):
             continue
         if not (today <= day <= today + dt.timedelta(days=days)):
             continue
-        name = str(r.get("release_name", "")).lower()
-        for needle, label in CALENDAR_RELEASES:
-            if needle in name:
+        name = " ".join(str(r.get("release_name", "")).lower().split())
+        for release, label in CALENDAR_RELEASES:
+            if name == release:
                 out.add((day, label))
                 break
     return sorted(out)
