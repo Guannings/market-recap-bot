@@ -91,7 +91,18 @@ def test_the_times_and_limits_are_the_codes():
     assert (f"(no send on record, or none in the last {m.FRESH_START_DAYS} days) only sends a slot less than "
             f"{m.BOOTSTRAP_LATE_HOURS} hours old") in FLAT
     assert f"a run from {m.EARLY_SEND_MINUTES} minutes before a slot onwards counts as that slot's send" in FLAT
-    assert f"the bell was less than {m.CLOSE_GRACE_MINUTES} minutes ago" in FLAT
+    assert f"the session ended less than {m.CLOSE_GRACE_MINUTES} minutes ago" in FLAT
+    assert f"so the {m.CLOSE_GRACE_MINUTES} minutes are an allowance" in FLAT
+    # what the page says of the Europe recap's own rows, summer and winter
+    europe = dt.timezone.utc
+    hh, mm = m.SESSION_SLOTS_UTC["europe"]
+    winter = dt.datetime(2026, 12, 2, hh, mm, tzinfo=europe)
+    summer = dt.datetime(2026, 7, 1, hh, mm, tzinfo=europe)
+    home = [t for _, t in m.EU_INDICES]
+    assert {m.bar_status(t, winter.date(), winter) for t in home} == {"settling"}
+    assert {m.bar_status(t, summer.date(), summer) for t in home} == {"close"}
+    assert {m.bar_status(t, winter.date(), winter.replace(hour=18, minute=0)) for t in home} == {"close"}
+    assert "set the Europe slot in `SESSION_SLOTS_UTC` to 18:00 UTC" in FLAT
     assert f"dropped when more than {m.ONCHAIN_MAX_AGE_DAYS} days old" in FLAT
     assert m.FNG_MAX_AGE_DAYS == 1 and "only if it is today's or yesterday's" in FLAT
     assert f"due in the next {m.CALENDAR_DAYS} days" in FLAT

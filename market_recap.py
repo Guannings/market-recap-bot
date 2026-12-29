@@ -709,32 +709,47 @@ def pick_bar(bars, day=None):
 #
 # (time zone, end of the session in local time). Checked on 29 December 2026
 # against the session Yahoo reports for each ticker and against its 5-minute
-# bars of the week before. Where the two differ the later time is used:
+# bars of the week before:
 #   - Hong Kong and Sydney end with a closing auction (16:10, 16:12), which is
 #     where Yahoo's own session ends;
-#   - Yahoo's bars for the KOSPI stop at 15:00 although Seoul trades to 15:30,
-#     and for the two STOXX indices at 17:30 although STOXX computes them until
-#     18:00; the daily bar gets the official close later, at a moment this
-#     script cannot see.
-# CLOSE_GRACE_MINUTES covers what follows the bell: the closing auction where
-# the time above is the bell, the official close being worked out, and Yahoo's
-# delay (most indices are shown 15 to 20 minutes late). A ticker that is not
-# listed is treated as having no close to wait for (FX and futures trade around
-# the clock on weekdays). Early closes (half-days) are not known here.
+#   - Yahoo's bars for the KOSPI stop at 15:00 although Seoul trades to 15:30;
+#     the later time is used;
+#   - the two STOXX indices are computed until 18:00 in Frankfurt, but Yahoo's
+#     session for them ends at 17:30, like the DAX's, and that is the time
+#     here (the allowance below covers what follows).
+# A ticker that is not listed is treated as having no close to wait for (FX
+# and futures trade around the clock on weekdays). Early closes (half-days)
+# are not known here.
+#
+# CLOSE_GRACE_MINUTES is how long after that time a row still reads "just
+# closed, may not be final". At the bell the daily bar holds the last traded
+# value; the official close replaces it later, and Yahoo shows most indices 15
+# to 20 minutes late. What was seen (the first allowance here was 30 minutes,
+# which an independent review showed to be too short):
+#   - 3 December 2026, 15 minutes after the European bells: the figures a run
+#     of this bot printed for the DAX, the CAC 40, the FTSE 100 and both STOXX
+#     indices all differ from that day's closes;
+#   - 28 December: Yahoo's own time on the final figure was 30 minutes after
+#     the bell for the DAX and the STOXX 600, 35 for the CAC 40, 37 for the
+#     S&P 500 and 76 for the Nasdaq Composite;
+#   - 29 December, Hong Kong: the final figure reached the daily bar 15 to 17
+#     minutes after the end of the auction.
+# 90 minutes is longer than each of these. It is an allowance: the script
+# cannot see the moment a figure becomes final.
 MARKET_CLOSE = {
     "^GSPC": ("America/New_York", (16, 0)), "^IXIC": ("America/New_York", (16, 0)),
     "^DJI": ("America/New_York", (16, 0)), "^RUT": ("America/New_York", (16, 0)),
     # Cboe's Treasury-yield indices stop at 3 p.m. New York time.
     "^TNX": ("America/New_York", (15, 0)), "^FVX": ("America/New_York", (15, 0)),
     "^TYX": ("America/New_York", (15, 0)),
-    "^STOXX": ("Europe/Berlin", (18, 0)), "^STOXX50E": ("Europe/Berlin", (18, 0)),
+    "^STOXX": ("Europe/Berlin", (17, 30)), "^STOXX50E": ("Europe/Berlin", (17, 30)),
     "^GDAXI": ("Europe/Berlin", (17, 30)), "^FCHI": ("Europe/Paris", (17, 30)),
     "^FTSE": ("Europe/London", (16, 30)),
     "^N225": ("Asia/Tokyo", (15, 30)), "^HSI": ("Asia/Hong_Kong", (16, 10)),
     "^KS11": ("Asia/Seoul", (15, 30)), "^TWII": ("Asia/Taipei", (13, 30)),
     "^AXJO": ("Australia/Sydney", (16, 12)), "^NSEI": ("Asia/Kolkata", (15, 30)),
 }
-CLOSE_GRACE_MINUTES = 30
+CLOSE_GRACE_MINUTES = 90
 
 
 def bar_status(ticker, asof, now):

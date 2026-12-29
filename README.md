@@ -291,7 +291,7 @@ time zone and end of the regular session).
 |---|---|
 | nothing | the close of the recap's day |
 | *still trading* | the session is under way: the price when the email was sent |
-| *just closed, may not be final* | the bell was less than 30 minutes ago: the official close is still being worked out, and Yahoo shows most indices 15 to 20 minutes late |
+| *just closed, may not be final* | the session ended less than 90 minutes ago: at the bell the figure is the last traded value, the official close replaces it later, and Yahoo shows most indices 15 to 20 minutes late |
 | *close of Thu 24 Dec* | an earlier close: the market had no session on the recap's day (a holiday there), or its figure for that day did not arrive |
 
 A table's heading says "(close)" only when every row under it is one. FX,
@@ -315,15 +315,21 @@ by hand in mid-session they say *still trading*. The US recap names a European
 session only when a European index has a bar of that day.
 
 Two limits. The closing times are a table in the script, checked against Yahoo's
-own session times and 5-minute bars on 29 December 2026; the bot cannot see the
-moment Yahoo replaces the last traded value with the official close, so the 30
-minutes are an allowance, not a measurement. And early closes (half-days) are not
-known to it: on such a day a row can say *still trading* until the usual closing
-time.
+own session times and 5-minute bars on 29 December 2026. The bot cannot see the
+moment Yahoo replaces the last traded value with the official close, so the 90
+minutes are an allowance. They are longer than what was seen: on 3 December 2026
+the five European figures a run printed 15 minutes after the bells all differ
+from that day's closes; on 28 December Yahoo's own time on the final figure was
+30 minutes after the bell for the DAX, 35 for the CAC 40 and 76 for the Nasdaq
+Composite. And early closes (half-days) are not known to the bot: on such a day a
+row can say *still trading* until the usual closing time.
 
-In winter the Europe recap's own slot, 17:00 UTC, is the minute the STOXX indices
-stop being computed (18:00 in Frankfurt), so on those days the two STOXX rows of
-an on-time recap read *just closed, may not be final*.
+**The Europe recap in winter.** Its slot, 17:00 UTC, is half an hour after the
+European bells in winter and an hour and a half after them in summer. So from
+late October to late March the European rows of an on-time Europe recap read
+*just closed, may not be final*: they are the figures Yahoo holds at that minute,
+and they were not the final ones on the days checked. For final closes in winter,
+set the Europe slot in `SESSION_SLOTS_UTC` to 18:00 UTC.
 
 Percent change for indices, FX, and commodities, where $P$ is the row's figure and
 $P_{\text{prev}}$ the daily close before it:
