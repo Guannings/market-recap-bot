@@ -51,7 +51,7 @@ def tuesday_morning(ticker):
 
 def test_a_recap_sent_the_next_morning_shows_its_own_days_figures(monkeypatch, recorder):
     World(monkeypatch, at("2026-12-29 07:50"), tuesday_morning)
-    assert m.due_sessions(at("2026-12-29 07:50"), {"sent": {"europe": at("2026-12-28 17:00")}, "attempts": {}}) == ["us"]
+    assert m.due_sessions(at("2026-12-29 07:50"), {"sent": {"europe": at("2026-12-28 18:00")}, "attempts": {}}) == ["us"]
     run(monkeypatch, "--session", "us")
     subject, text, html = the_email(recorder)
     assert subject == "Market Recap — Mon, Dec 28, 2026 (EU + US sessions)"
@@ -119,12 +119,12 @@ def test_the_same_recap_on_time_gives_the_same_asian_rows(monkeypatch, recorder)
 
 
 def test_the_europe_recap_on_a_us_holiday_dates_the_us_rows(monkeypatch, recorder):
-    """Thanksgiving 2026, 17:00 UTC. It is noon in New York, so nothing on the clock says the market is
-    shut; the bar does: it is Wednesday's."""
+    """Thanksgiving 2026, 18:00 UTC. It is one in the afternoon in New York, mid-session on any other day,
+    so nothing on the clock says the market is shut; the bar does: it is Wednesday's."""
     def bars(ticker):
         return days("2026-11-24", "2026-11-25") if ticker in NEW_YORK else days("2026-11-25", "2026-11-26")
 
-    World(monkeypatch, at("2026-11-26 17:00"), bars)
+    World(monkeypatch, at("2026-11-26 18:00"), bars)
     run(monkeypatch, "--session", "europe")
     subject, text, html = the_email(recorder)
     assert subject == "Europe & UK Market Recap — Thu, Nov 26, 2026"
@@ -228,20 +228,20 @@ def test_a_europe_run_in_mid_session_says_still_trading(monkeypatch, recorder, c
 @pytest.mark.parametrize("session, now, home, europe, label, subject", [
     ("us", "2026-12-02 23:30", [("2026-12-02", "close")], [("2026-12-02", "close")],
      "Wednesday, December 02, 2026 (EU + US sessions)", "Market Recap — Wed, Dec 02, 2026 (EU + US sessions)"),
-    ("europe", "2026-12-02 17:00", [("2026-12-02", "close")], None,
+    ("europe", "2026-12-02 18:00", [("2026-12-02", "close")], None,
      "Wednesday, December 02, 2026 (UK & Europe close)", "Europe & UK Market Recap — Wed, Dec 02, 2026"),
     # the minutes after the bell are still "close" in the date line: the rows carry the caution
-    ("europe", "2026-12-02 17:00", [("2026-12-02", "settling"), ("2026-12-02", "close")], None,
+    ("europe", "2026-12-02 18:00", [("2026-12-02", "settling"), ("2026-12-02", "close")], None,
      "Wednesday, December 02, 2026 (UK & Europe close)", "Europe & UK Market Recap — Wed, Dec 02, 2026"),
     # Thanksgiving 2026: the slot is Thursday's, the newest US bar is Wednesday's
     ("us", "2026-11-26 23:30", [("2026-11-25", "old")], [("2026-11-26", "close")],
      "Thursday, November 26, 2026 (US markets were shut; figures are the close of Wed, Nov 25)",
      "Market Recap — Thu, Nov 26, 2026 (US markets shut)"),
-    ("europe", "2026-12-25 17:00", [("2026-12-24", "old"), ("2026-12-23", "old")], None,
+    ("europe", "2026-12-25 18:00", [("2026-12-24", "old"), ("2026-12-23", "old")], None,
      "Friday, December 25, 2026 (UK & Europe markets were shut; figures are the close of Thu, Dec 24)",
      "Europe & UK Market Recap — Fri, Dec 25, 2026 (UK & Europe markets shut)"),
     # one market shut and the others open is an ordinary day with one marked row
-    ("europe", "2026-12-28 17:00", [("2026-12-28", "close"), ("2026-12-24", "old")], None,
+    ("europe", "2026-12-28 18:00", [("2026-12-28", "close"), ("2026-12-24", "old")], None,
      "Monday, December 28, 2026 (UK & Europe close)", "Europe & UK Market Recap — Mon, Dec 28, 2026"),
     # a recap sent the morning after still belongs to the evening's slot
     ("us", "2026-12-29 06:38", [("2026-12-28", "close")], [("2026-12-28", "close")],
@@ -298,7 +298,9 @@ def test_the_bar_of_the_day_is_the_newest_one_on_or_before_it():
     ("us", "2026-12-05 12:00", ["2026-12-04"], "2026-12-04"),          # a Saturday
     ("europe", "2026-12-29 08:17", ["2026-12-29"], "2026-12-29"),
     ("europe", "2026-12-29 07:00", ["2026-12-28"], "2026-12-28"),      # before the open: Monday's recap
-    ("europe", "2026-12-02 17:00", [], "2026-12-02"),                  # nothing came back
+    ("europe", "2026-12-02 18:00", [], "2026-12-02"),                  # nothing came back
+    ("europe", "2026-12-02 17:49", [], "2026-12-01"),                  # before the slot (and more than ten minutes): yesterday's
+    ("europe", "2026-12-02 17:50", [], "2026-12-02"),                  # ten minutes early counts as the slot's
 ])
 def test_the_day_a_recap_is_about(session, now, home_bars, expected):
     home = m.EU_INDICES if session == "europe" else m.US_INDICES

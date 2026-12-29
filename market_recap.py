@@ -1333,10 +1333,14 @@ def drop_seen(items, sent):
 #
 # Slots are UTC and belong to the weekday they fall on (Mon-Fri).
 # ----------------------------------------------------------------------------
-SESSION_SLOTS_UTC = {"europe": (17, 0), "us": (23, 30)}
+# The Europe slot was 17:00 UTC until December 2026. In winter that is half an
+# hour after the European bells, before Yahoo holds the final figures (see
+# CLOSE_GRACE_MINUTES). 18:00 UTC is an hour and a half after them in winter
+# and two and a half hours in summer: the recap's own rows are closes all year.
+SESSION_SLOTS_UTC = {"europe": (18, 0), "us": (23, 30)}
 # Past this many hours a recap is not worth sending: Europe's is overtaken by
-# the US one 6.5h later, and a US recap that late is yesterday's news.
-MAX_LATE_HOURS = {"europe": 6, "us": 10}
+# the US one 5.5h later, and a US recap that late is yesterday's news.
+MAX_LATE_HOURS = {"europe": 5, "us": 10}
 # A bot that is being switched on only sends a slot this fresh, so that turning
 # it on mid-day does not fire an old recap. "Being switched on" is: no send on
 # record, or none in the last FRESH_START_DAYS. (A record always exists in a
@@ -1422,8 +1426,11 @@ def due_sessions(now, state):
         slot = latest_slot(session, now)
         late_h = (now - slot).total_seconds() / 3600.0
         prev = state["sent"].get(session)
-        if prev is not None and prev >= slot:
-            continue                                  # already sent
+        # Already sent for that day. By the slot's DAY, not its time: a session
+        # has one slot a day, and when the time of a slot is changed, the recap
+        # that went out at the old time must not go out again at the new one.
+        if prev is not None and prev.date() >= slot.date():
+            continue
         # The short window is for a bot that is being switched on, whatever the
         # session. It was applied per session: a record holding only a US send
         # left the Europe recap 2 hours where it should have had 6.

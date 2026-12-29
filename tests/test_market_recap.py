@@ -423,7 +423,7 @@ _UTC = _dt.timezone.utc
 
 
 def _t(iso):
-    """'2026-12-03T17:05' -> aware UTC datetime (2026-12-03 is a Thursday)."""
+    """'2026-12-03T18:05' -> aware UTC datetime (2026-12-03 is a Thursday)."""
     return _dt.datetime.fromisoformat(iso).replace(tzinfo=_UTC)
 
 
@@ -433,51 +433,51 @@ def _state(sent=None, attempts=None):
 
 
 def test_latest_slot_same_day_and_previous_day():
-    assert m.latest_slot("europe", _t("2026-12-03T17:05")) == _t("2026-12-03T17:00")
-    assert m.latest_slot("europe", _t("2026-12-03T16:59")) == _t("2026-12-02T17:00")
+    assert m.latest_slot("europe", _t("2026-12-03T18:05")) == _t("2026-12-03T18:00")
+    assert m.latest_slot("europe", _t("2026-12-03T17:59")) == _t("2026-12-02T18:00")
     assert m.latest_slot("us", _t("2026-12-03T23:30")) == _t("2026-12-03T23:30")
 
 
 def test_latest_slot_skips_weekends():
     # Saturday morning UTC still belongs to Friday's slots...
     assert m.latest_slot("us", _t("2026-12-05T03:00")) == _t("2026-12-04T23:30")
-    # ...and so does all of Sunday and Monday before 17:00 / 23:30.
-    assert m.latest_slot("europe", _t("2026-12-06T20:00")) == _t("2026-12-04T17:00")
+    # ...and so does all of Sunday and Monday before 18:00 / 23:30.
+    assert m.latest_slot("europe", _t("2026-12-06T20:00")) == _t("2026-12-04T18:00")
     assert m.latest_slot("us", _t("2026-12-07T10:00")) == _t("2026-12-04T23:30")
 
 
 def test_due_when_slot_passed_and_not_sent():
-    st = _state(sent={"europe": "2026-12-02T17:00", "us": "2026-12-02T23:30"})
-    assert m.due_sessions(_t("2026-12-03T17:05"), st) == ["europe"]
-    assert m.due_sessions(_t("2026-12-03T16:55"), st) == []          # not yet
+    st = _state(sent={"europe": "2026-12-02T18:00", "us": "2026-12-02T23:30"})
+    assert m.due_sessions(_t("2026-12-03T18:05"), st) == ["europe"]
+    assert m.due_sessions(_t("2026-12-03T17:55"), st) == []          # not yet
 
 
 def test_not_due_twice_for_the_same_slot():
-    st = _state(sent={"europe": "2026-12-03T17:00", "us": "2026-12-02T23:30"})
-    assert m.due_sessions(_t("2026-12-03T17:35"), st) == []
+    st = _state(sent={"europe": "2026-12-03T18:00", "us": "2026-12-02T23:30"})
+    assert m.due_sessions(_t("2026-12-03T18:35"), st) == []
 
 
 def test_a_late_poll_still_sends_within_the_limit():
-    # GitHub starts the poll 5h late: the Europe recap is still worth sending.
-    st = _state(sent={"europe": "2026-12-02T17:00", "us": "2026-12-02T23:30"})
+    # GitHub starts the poll 4h late: the Europe recap is still worth sending.
+    st = _state(sent={"europe": "2026-12-02T18:00", "us": "2026-12-02T23:30"})
     assert m.due_sessions(_t("2026-12-03T22:00"), st) == ["europe"]
 
 
 def test_too_late_is_skipped_not_sent_stale():
-    st = _state(sent={"europe": "2026-12-02T17:00", "us": "2026-12-02T23:30"})
-    # 23:40: Europe is 6h40 late (limit 6h) -> dropped; the US one is due.
+    st = _state(sent={"europe": "2026-12-02T18:00", "us": "2026-12-02T23:30"})
+    # 23:40: Europe is 5h40 late (limit 5h) -> dropped; the US one is due.
     assert m.due_sessions(_t("2026-12-03T23:40"), st) == ["us"]
     # Friday 10:00: Thursday's US recap is 10.5h late (limit 10h) -> dropped.
     assert m.due_sessions(_t("2026-12-04T10:00"), st) == []
 
 
 def test_both_due_come_back_oldest_slot_first():
-    st = _state(sent={"europe": "2026-12-02T17:00", "us": "2026-12-01T23:30"})
-    # Thursday 17:10: Thursday's Europe slot (17:00) is due; Wednesday's US slot
-    # (23:30) is 17.7h old -> dropped.
-    assert m.due_sessions(_t("2026-12-03T17:10"), st) == ["europe"]
-    # A US slot only 1h old plus a 5.9h-old Europe slot: both, Europe first.
-    st = _state(sent={"europe": "2026-12-02T17:00", "us": "2026-12-02T23:30"})
+    st = _state(sent={"europe": "2026-12-02T18:00", "us": "2026-12-01T23:30"})
+    # Thursday 18:10: Thursday's Europe slot (18:00) is due; Wednesday's US slot
+    # (23:30) is 18.7h old -> dropped.
+    assert m.due_sessions(_t("2026-12-03T18:10"), st) == ["europe"]
+    # A US slot only 1h old plus a 6.5h-old Europe slot: both, Europe first.
+    st = _state(sent={"europe": "2026-12-02T18:00", "us": "2026-12-02T23:30"})
     m_late = dict(m.MAX_LATE_HOURS)
     try:
         m.MAX_LATE_HOURS["europe"] = 8
@@ -493,7 +493,7 @@ def test_first_deploy_only_fires_a_fresh_slot():
 
 
 def test_a_slot_that_keeps_failing_is_given_up():
-    sent = {"europe": "2026-12-02T17:00", "us": "2026-12-02T23:30"}
+    sent = {"europe": "2026-12-02T18:00", "us": "2026-12-02T23:30"}
     still = _state(sent=sent, attempts={"us": ("2026-12-03T23:30", m.MAX_ATTEMPTS_PER_SLOT - 1)})
     spent = _state(sent=sent, attempts={"us": ("2026-12-03T23:30", m.MAX_ATTEMPTS_PER_SLOT)})
     assert m.due_sessions(_t("2026-12-04T00:10"), still) == ["us"]

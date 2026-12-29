@@ -85,8 +85,15 @@ def test_the_schedule_record_measures_what_it_says():
 
 
 def test_the_times_and_limits_are_the_codes():
-    assert m.SESSION_SLOTS_UTC == {"europe": (17, 0), "us": (23, 30)}
-    assert "after `23:30 UTC` Mon–Fri" in FLAT and "after `17:00 UTC` Mon–Fri" in FLAT
+    assert m.SESSION_SLOTS_UTC == {"europe": (18, 0), "us": (23, 30)}
+    assert "after `23:30 UTC` Mon–Fri" in FLAT and "after `18:00 UTC` Mon–Fri" in FLAT
+    # the workflow's two polls at the slot times are those times
+    workflow_text = (ROOT / ".github" / "workflows" / "recap.yml").read_text(encoding="utf-8")
+    for hh, mm in m.SESSION_SLOTS_UTC.values():
+        assert f'- cron: "{mm} {hh} * * 1-5"' in workflow_text
+    # Europe's limit ends before the US slot: its recap is not sent after the US one
+    europe, us = m.SESSION_SLOTS_UTC["europe"], m.SESSION_SLOTS_UTC["us"]
+    assert europe[0] * 60 + europe[1] + m.MAX_LATE_HOURS["europe"] * 60 <= us[0] * 60 + us[1]
     assert f"(Europe {m.MAX_LATE_HOURS['europe']}h, US {m.MAX_LATE_HOURS['us']}h)" in FLAT
     assert (f"(no send on record, or none in the last {m.FRESH_START_DAYS} days) only sends a slot less than "
             f"{m.BOOTSTRAP_LATE_HOURS} hours old") in FLAT
@@ -99,10 +106,12 @@ def test_the_times_and_limits_are_the_codes():
     winter = dt.datetime(2026, 12, 2, hh, mm, tzinfo=europe)
     summer = dt.datetime(2026, 7, 1, hh, mm, tzinfo=europe)
     home = [t for _, t in m.EU_INDICES]
-    assert {m.bar_status(t, winter.date(), winter) for t in home} == {"settling"}
+    assert {m.bar_status(t, winter.date(), winter) for t in home} == {"close"}           # "closes all year"
     assert {m.bar_status(t, summer.date(), summer) for t in home} == {"close"}
-    assert {m.bar_status(t, winter.date(), winter.replace(hour=18, minute=0)) for t in home} == {"close"}
-    assert "set the Europe slot in `SESSION_SLOTS_UTC` to 18:00 UTC" in FLAT
+    assert (hh, mm) == (18, 0) and "**The Europe recap's slot.** It is 18:00 UTC" in FLAT
+    # "Until December 2026 the slot was 17:00 UTC, which in winter is half an hour after the bells"
+    assert {m.bar_status(t, winter.date(), winter.replace(hour=17, minute=0)) for t in home} == {"settling"}
+    assert "Until December 2026 the slot was 17:00 UTC" in FLAT
     assert f"dropped when more than {m.ONCHAIN_MAX_AGE_DAYS} days old" in FLAT
     assert m.FNG_MAX_AGE_DAYS == 1 and "only if it is today's or yesterday's" in FLAT
     assert f"due in the next {m.CALENDAR_DAYS} days" in FLAT

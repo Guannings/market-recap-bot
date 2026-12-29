@@ -73,7 +73,7 @@ def test_a_us_recap_on_a_us_holiday_says_so_from_subject_to_state(monkeypatch, r
 
 def test_a_dry_run_prints_the_recap_and_leaves_no_trace(monkeypatch, recorder, capsys):
     import os
-    World(monkeypatch, at("2026-12-02 17:00"), one_day("2026-12-02"))
+    World(monkeypatch, at("2026-12-02 18:00"), one_day("2026-12-02"))
     run(monkeypatch, "--session", "europe", "--dry-run")
     out = capsys.readouterr().out
     assert "EUROPE & UK MARKET RECAP — Wednesday, December 02, 2026 (UK & Europe close)" in out
@@ -88,7 +88,7 @@ def test_due_asks_nothing_of_the_network(monkeypatch, capsys):
     def no(*a, **k):
         raise AssertionError("--due must not fetch anything")
 
-    monkeypatch.setattr(m, "_utcnow", lambda: at("2026-12-02 17:30"))
+    monkeypatch.setattr(m, "_utcnow", lambda: at("2026-12-02 18:30"))
     for name in ("fetch_bars_batch", "fetch_bars", "fetch_all_bars", "_parse_feed", "fetch_crypto_market", "send_email"):
         monkeypatch.setattr(m, name, no)
     run(monkeypatch, "--due")
@@ -121,7 +121,7 @@ def test_a_send_that_fails_is_not_recorded_as_sent(monkeypatch, recorder):
 def test_a_slot_is_given_up_after_its_attempts(monkeypatch, recorder):
     recorder.fail_first = 10 ** 6
     World(monkeypatch, at("2026-12-02 23:30"), one_day("2026-12-02"))
-    m.save_last_sent({"sent": {"europe": at("2026-12-02 17:00")}, "attempts": {}})
+    m.save_last_sent({"sent": {"europe": at("2026-12-02 18:00")}, "attempts": {}})
     for n in range(1, m.MAX_ATTEMPTS_PER_SLOT + 1):
         assert m.due_sessions(at("2026-12-02 23:35"), m.load_last_sent()) == ["us"]
         with pytest.raises(SystemExit):

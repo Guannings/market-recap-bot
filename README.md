@@ -148,7 +148,7 @@ variables → Actions): `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD`, `RECIPIENTS`.
 It sends two recaps each weekday:
 
 - after `23:30 UTC` Mon–Fri → the **US** recap (7:30am GMT+8, Tue–Sat).
-- after `17:00 UTC` Mon–Fri → the **UK/Europe** recap (1:00am GMT+8 next day).
+- after `18:00 UTC` Mon–Fri → the **UK/Europe** recap (2:00am GMT+8 next day).
 
 **It polls instead of scheduling those two times directly.** GitHub's `schedule`
 trigger is best-effort (the measured record is
@@ -159,7 +159,7 @@ arrive after a slot sends that recap, once — the slot is recorded in
 `.last_sent.json` — and every other poll exits in a few seconds without installing
 anything.
 
-- A recap is still sent if the poll is late, up to `MAX_LATE_HOURS` (Europe 6h,
+- A recap is still sent if the poll is late, up to `MAX_LATE_HOURS` (Europe 5h,
   US 10h); past that it is skipped rather than sent stale. A bot that is being
   switched on (no send on record, or none in the last 4 days) only sends a slot
   less than 2 hours old, so turning it on mid-day does not fire an old recap.
@@ -324,12 +324,12 @@ from that day's closes; on 28 December Yahoo's own time on the final figure was
 Composite. And early closes (half-days) are not known to the bot: on such a day a
 row can say *still trading* until the usual closing time.
 
-**The Europe recap in winter.** Its slot, 17:00 UTC, is half an hour after the
-European bells in winter and an hour and a half after them in summer. So from
-late October to late March the European rows of an on-time Europe recap read
-*just closed*: they are the figures Yahoo holds at that minute, and those were not
-the final ones on the days checked. For final closes in winter,
-set the Europe slot in `SESSION_SLOTS_UTC` to 18:00 UTC.
+**The Europe recap's slot.** It is 18:00 UTC: an hour and a half after the European
+bells in winter and two and a half hours after them in summer, so its own rows are
+closes all year. Until December 2026 the slot was 17:00 UTC, which in winter is
+half an hour after the bells; the figures Yahoo held at that minute were not the
+final ones on the days checked, and a recap made then marks those rows *just
+closed*.
 
 Percent change for indices, FX, and commodities, where $P$ is the row's figure and
 $P_{\text{prev}}$ the daily close before it:

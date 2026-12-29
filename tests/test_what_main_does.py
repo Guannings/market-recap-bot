@@ -45,32 +45,32 @@ def send(monkeypatch, recorder, world, session, now):
 
 
 def test_each_session_is_recorded_under_its_own_name_and_slot(monkeypatch, recorder):
-    world = World(monkeypatch, at("2026-12-02 17:00"), one_day("2026-12-02"))
-    send(monkeypatch, recorder, world, "europe", "2026-12-02 17:00")
-    assert state() == {"sent": {"europe": "2026-12-02T17:00:00+00:00"}, "attempts": {}}
-    assert m.due_sessions(at("2026-12-02 17:05"), m.load_last_sent()) == []
+    world = World(monkeypatch, at("2026-12-02 18:00"), one_day("2026-12-02"))
+    send(monkeypatch, recorder, world, "europe", "2026-12-02 18:00")
+    assert state() == {"sent": {"europe": "2026-12-02T18:00:00+00:00"}, "attempts": {}}
+    assert m.due_sessions(at("2026-12-02 18:05"), m.load_last_sent()) == []
     assert m.due_sessions(at("2026-12-02 23:30"), m.load_last_sent()) == ["us"]         # the US one is still owed
     send(monkeypatch, recorder, world, "us", "2026-12-02 23:30")
-    assert state() == {"sent": {"europe": "2026-12-02T17:00:00+00:00", "us": "2026-12-02T23:30:00+00:00"}, "attempts": {}}
+    assert state() == {"sent": {"europe": "2026-12-02T18:00:00+00:00", "us": "2026-12-02T23:30:00+00:00"}, "attempts": {}}
 
 
 def test_failed_attempts_belong_to_their_slot_and_to_their_session():
     m.note_attempt("us", at("2026-12-02 23:31"))
     m.note_attempt("us", at("2026-12-02 23:40"))
-    m.note_attempt("europe", at("2026-12-02 17:10"))
-    assert m.load_last_sent()["attempts"] == {"us": (at("2026-12-02 23:30"), 2), "europe": (at("2026-12-02 17:00"), 1)}
+    m.note_attempt("europe", at("2026-12-02 18:10"))
+    assert m.load_last_sent()["attempts"] == {"us": (at("2026-12-02 23:30"), 2), "europe": (at("2026-12-02 18:00"), 1)}
     m.note_attempt("us", at("2026-12-03 23:31"))                # the next day's slot starts again from one
     assert m.load_last_sent()["attempts"]["us"] == (at("2026-12-03 23:30"), 1)
     m.mark_sent("us", at("2026-12-03 23:32"))                   # a send clears its own session's count only
-    assert m.load_last_sent()["attempts"] == {"europe": (at("2026-12-02 17:00"), 1)}
+    assert m.load_last_sent()["attempts"] == {"europe": (at("2026-12-02 18:00"), 1)}
 
 
 # ----------------------------- which stories reach which email --------------
 
 
 def test_each_email_carries_the_news_of_its_own_regions(monkeypatch, recorder):
-    world = World(monkeypatch, at("2026-12-02 17:00"), one_day("2026-12-02"), feeds={CNBC: [US_STORY], BBC: [UK_STORY]})
-    _, europe, _ = send(monkeypatch, recorder, world, "europe", "2026-12-02 17:00")
+    world = World(monkeypatch, at("2026-12-02 18:00"), one_day("2026-12-02"), feeds={CNBC: [US_STORY], BBC: [UK_STORY]})
+    _, europe, _ = send(monkeypatch, recorder, world, "europe", "2026-12-02 18:00")
     assert "FTSE 100 climbs" in news_of(europe) and "Fed holds rates" not in europe
     assert news_of(europe).startswith("  [United Kingdom]\n")
     _, us, _ = send(monkeypatch, recorder, world, "us", "2026-12-02 23:30")
@@ -243,14 +243,24 @@ def test_a_stablecoin_supply_that_is_too_old_is_not_shown():
 
 
 def test_a_slot_exactly_at_its_limit_is_still_sent():
-    record = {"sent": {"europe": at("2026-12-01 17:00"), "us": at("2026-12-01 23:30")}, "attempts": {}}
-    assert m.due_sessions(at("2026-12-02 23:00"), record) == ["europe"]                 # six hours to the minute
+    record = {"sent": {"europe": at("2026-12-01 18:00"), "us": at("2026-12-01 23:30")}, "attempts": {}}
+    assert m.due_sessions(at("2026-12-02 23:00"), record) == ["europe"]                 # five hours to the minute
     assert m.due_sessions(at("2026-12-02 23:01"), record) == []
     assert m.due_sessions(at("2026-12-03 09:30"), record) == ["us"]                     # ten hours to the minute
     assert m.due_sessions(at("2026-12-03 09:31"), record) == []
     fresh = {"sent": {}, "attempts": {}}
-    assert m.due_sessions(at("2026-12-02 19:00"), fresh) == ["europe"]                  # two hours to the minute
-    assert m.due_sessions(at("2026-12-02 19:01"), fresh) == []
+    assert m.due_sessions(at("2026-12-02 20:00"), fresh) == ["europe"]                  # two hours to the minute
+    assert m.due_sessions(at("2026-12-02 20:01"), fresh) == []
+    assert m.MAX_LATE_HOURS == {"europe": 5, "us": 10}
+
+
+def test_a_recap_already_sent_that_day_is_not_sent_again_when_the_slots_time_has_changed():
+    """The Europe slot moved from 17:00 to 18:00 UTC. On the day a Mac is updated its record holds
+    that day's send at the old time; compared by time, the 18:00 slot looked unsent."""
+    sent_at_the_old_time = {"sent": {"europe": at("2026-12-02 17:00"), "us": at("2026-12-01 23:30")}, "attempts": {}}
+    assert m.due_sessions(at("2026-12-02 18:05"), sent_at_the_old_time) == []
+    assert m.due_sessions(at("2026-12-02 23:30"), sent_at_the_old_time) == ["us"]
+    assert m.due_sessions(at("2026-12-03 18:00"), sent_at_the_old_time) == ["europe"]   # the next day's is owed as usual
 
 
 def test_a_sent_story_is_forgotten_after_a_week_and_not_before(monkeypatch):
@@ -274,8 +284,8 @@ def test_fx_and_rates_are_never_movers_however_far_they_moved():
 
 
 def test_the_europe_email_lists_the_ftse_first_and_the_us_email_keeps_the_order(monkeypatch, recorder):
-    world = World(monkeypatch, at("2026-12-02 17:00"), one_day("2026-12-02"))
-    _, text, html = send(monkeypatch, recorder, world, "europe", "2026-12-02 17:00")
+    world = World(monkeypatch, at("2026-12-02 18:00"), one_day("2026-12-02"))
+    _, text, html = send(monkeypatch, recorder, world, "europe", "2026-12-02 18:00")
     block = text.split("\nEUROPE & UK")[1].split("\n\n")[0].splitlines()[1:]
     assert [line.split(":")[0].strip() for line in block] == [
         "FTSE 100 (UK)", "STOXX Europe 600", "Euro STOXX 50", "DAX (Germany)", "CAC 40 (France)"]

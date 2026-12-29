@@ -133,7 +133,7 @@ def test_the_issue_tells_the_agent_to_leave_the_checks_alone():
 def test_the_sending_workflow_starts_only_by_its_schedule_or_by_hand():
     on = top_block(WORKFLOWS["recap.yml"], "on")
     assert re.findall(r"^  (\w+):", on, re.M) == ["schedule", "workflow_dispatch"]       # no pull request, no push
-    assert re.findall(r'- cron: "([^"]+)"', on) == ["7,37 * * * *", "0 17 * * 1-5", "30 23 * * 1-5"]
+    assert re.findall(r'- cron: "([^"]+)"', on) == ["7,37 * * * *", "0 18 * * 1-5", "30 23 * * 1-5"]
     assert top_block(WORKFLOWS["recap.yml"], "permissions") == "  contents: write\n"
     assert code(WORKFLOWS["recap.yml"]).count("permissions:") == 1
     assert top_block(WORKFLOWS["recap.yml"], "concurrency") == "  group: market-recap\n  cancel-in-progress: false\n"

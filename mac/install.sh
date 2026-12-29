@@ -13,7 +13,7 @@
 #   2. builds a private Python environment there and installs the two libraries
 #   3. test-runs the bot once without sending a recap, then sends ONE short
 #      delivery-test email to the recipients in .env, so a wrong address shows
-#      up now and not at 1 a.m.
+#      up now and not at 2 a.m.
 #   4. installs two background jobs for your user account:
 #        com.guannings.market-recap-bot        every minute: is a recap due? send it
 #        com.guannings.market-recap-bot.awake  keeps the Mac awake while on power

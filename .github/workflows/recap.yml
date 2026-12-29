@@ -9,7 +9,7 @@ on:
     #
     # This workflow therefore POLLS. Every run asks the script which recap is due
     # right now (SESSION_SLOTS_UTC in market_recap.py):
-    #   Europe/UK after 17:00 UTC Mon–Fri  => 1:00am GMT+8 next day
+    #   Europe/UK after 18:00 UTC Mon–Fri  => 2:00am GMT+8 next day
     #   US        after 23:30 UTC Mon–Fri  => 7:30am GMT+8 Tue–Sat
     # The first poll to arrive after a slot sends it, once; every other poll ends
     # in a few seconds. Minutes 7 and 37 because the top of the hour is GitHub's
@@ -18,7 +18,7 @@ on:
     - cron: "7,37 * * * *"
     # Two polls at the slot times themselves: if GitHub is on time that day,
     # the recap goes out on the minute instead of at :07 / :37.
-    - cron: "0 17 * * 1-5"
+    - cron: "0 18 * * 1-5"
     - cron: "30 23 * * 1-5"
   workflow_dispatch:   # manual run from the Actions tab; sends that session now
     inputs:

@@ -47,11 +47,11 @@ def test_a_record_is_replaced_whole_or_left_as_it_was(tmp_path, monkeypatch):
 def test_the_two_records_keep_their_format():
     m.save_sent({"https://example.test/a": 1.5})
     assert open(m.STATE_PATH).read() == '{\n"https://example.test/a": 1.5\n}'
-    m.save_last_sent({"sent": {"us": at("2026-12-02 23:30")}, "attempts": {"europe": (at("2026-12-03 17:00"), 2)}})
+    m.save_last_sent({"sent": {"us": at("2026-12-02 23:30")}, "attempts": {"europe": (at("2026-12-03 18:00"), 2)}})
     assert open(m.LAST_SENT_PATH).read() == (
         '{\n "sent": {\n  "us": "2026-12-02T23:30:00+00:00"\n },\n "attempts": {\n  "europe": {\n'
-        '   "slot": "2026-12-03T17:00:00+00:00",\n   "n": 2\n  }\n }\n}\n')
-    assert m.load_last_sent() == {"sent": {"us": at("2026-12-02 23:30")}, "attempts": {"europe": (at("2026-12-03 17:00"), 2)}}
+        '   "slot": "2026-12-03T18:00:00+00:00",\n   "n": 2\n  }\n }\n}\n')
+    assert m.load_last_sent() == {"sent": {"us": at("2026-12-02 23:30")}, "attempts": {"europe": (at("2026-12-03 18:00"), 2)}}
 
 
 def test_a_save_that_fails_says_so(monkeypatch):
@@ -208,7 +208,7 @@ def test_the_slot_of_a_send(now, slot):
 
 
 def test_being_early_does_not_make_a_slot_due():
-    nothing_sent_today = {"sent": {"us": at("2026-12-01 23:30"), "europe": at("2026-12-02 17:00")}, "attempts": {}}
+    nothing_sent_today = {"sent": {"us": at("2026-12-01 23:30"), "europe": at("2026-12-02 18:00")}, "attempts": {}}
     assert m.due_sessions(at("2026-12-02 23:25"), nothing_sent_today) == []
     assert m.due_sessions(at("2026-12-02 23:30"), nothing_sent_today) == ["us"]
 
@@ -235,30 +235,30 @@ def test_an_old_record_is_a_fresh_start():
     shipped = json.loads((ROOT / ".last_sent.json").read_text())
     assert shipped == {"sent": {"us": "2026-12-04T23:30:00+00:00"}, "attempts": {}}
     record = {"sent": {"us": at("2026-12-04 23:30")}, "attempts": {}}
-    assert m.due_sessions(at("2026-12-29 22:30"), record) == []          # Europe's slot is 5.5 h old
+    assert m.due_sessions(at("2026-12-29 22:30"), record) == []          # Europe's slot is 4.5 h old
     assert m.due_sessions(at("2026-12-30 03:00"), record) == []          # the US slot is 3.5 h old
-    assert m.due_sessions(at("2026-12-29 18:30"), record) == ["europe"]  # 1.5 h old: fresh enough
+    assert m.due_sessions(at("2026-12-29 19:30"), record) == ["europe"]  # 1.5 h old: fresh enough
     assert m.due_sessions(at("2026-12-29 23:40"), record) == ["us"]
     assert m.FRESH_START_DAYS == 4 and m.BOOTSTRAP_LATE_HOURS == 2
 
 
 def test_the_newest_send_of_any_session_says_whether_the_bot_is_running():
     """A bot that sent the US recap last night is running, however old its last Europe send is."""
-    record = {"sent": {"europe": at("2026-11-02 17:00"), "us": at("2026-12-01 23:30")}, "attempts": {}}
-    assert m.due_sessions(at("2026-12-02 20:00"), record) == ["europe"]          # three hours late: the long window
-    record = {"sent": {"europe": at("2026-12-01 17:00"), "us": at("2026-11-02 23:30")}, "attempts": {}}
+    record = {"sent": {"europe": at("2026-11-02 18:00"), "us": at("2026-12-01 23:30")}, "attempts": {}}
+    assert m.due_sessions(at("2026-12-02 21:00"), record) == ["europe"]          # three hours late: the long window
+    record = {"sent": {"europe": at("2026-12-01 18:00"), "us": at("2026-11-02 23:30")}, "attempts": {}}
     assert m.due_sessions(at("2026-12-03 03:00"), record) == ["us"]              # the same, the other way round
-    both_old = {"sent": {"europe": at("2026-11-02 17:00"), "us": at("2026-11-02 23:30")}, "attempts": {}}
-    assert m.due_sessions(at("2026-12-02 20:00"), both_old) == []
+    both_old = {"sent": {"europe": at("2026-11-02 18:00"), "us": at("2026-11-02 23:30")}, "attempts": {}}
+    assert m.due_sessions(at("2026-12-02 21:00"), both_old) == []
 
 
 def test_a_bot_that_is_running_keeps_the_long_window_over_a_weekend():
-    friday = {"sent": {"europe": at("2026-12-04 17:00"), "us": at("2026-12-04 23:30")}, "attempts": {}}
-    assert m.due_sessions(at("2026-12-07 22:30"), friday) == ["europe"]       # Monday, 5.5 h late, 71 h after Friday's
+    friday = {"sent": {"europe": at("2026-12-04 18:00"), "us": at("2026-12-04 23:30")}, "attempts": {}}
+    assert m.due_sessions(at("2026-12-07 22:30"), friday) == ["europe"]       # Monday, 4.5 h late, 71 h after Friday's
     assert m.due_sessions(at("2026-12-08 09:00"), friday) == ["us"]           # Tuesday morning, 9.5 h late
     # a Mac that was off from Friday night to Wednesday is being switched on again
     assert m.due_sessions(at("2026-12-09 22:30"), friday) == []
-    assert m.due_sessions(at("2026-12-09 18:00"), friday) == ["europe"]
+    assert m.due_sessions(at("2026-12-09 19:00"), friday) == ["europe"]       # an hour old: fresh enough
 
 
 # ----------------------------- who it goes to --------------------------------

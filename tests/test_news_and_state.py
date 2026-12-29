@@ -286,15 +286,15 @@ def at(text):
 def test_the_short_first_run_window_is_for_a_bot_with_no_history_only():
     """A record that held only a US send gave the Europe recap the 2-hour first-run window
     in place of its 6 hours, and a Europe recap that was 3 hours late was dropped."""
-    three_hours_late = at("2026-12-02 20:00")           # the Europe slot is 17:00 UTC
+    three_hours_late = at("2026-12-02 21:00")           # the Europe slot is 18:00 UTC
     only_us = {"sent": {"us": at("2026-12-01 23:30")}, "attempts": {}}
     assert m.due_sessions(three_hours_late, only_us) == ["europe"]
     nothing = {"sent": {}, "attempts": {}}
     assert m.due_sessions(three_hours_late, nothing) == []          # first run ever: too old to fire
-    assert m.due_sessions(at("2026-12-02 18:30"), nothing) == ["europe"]
+    assert m.due_sessions(at("2026-12-02 19:30"), nothing) == ["europe"]
     # past its own limit it is dropped whatever the history
     assert m.due_sessions(at("2026-12-02 23:20"), only_us) == []
-    assert m.MAX_LATE_HOURS["europe"] == 6 and m.BOOTSTRAP_LATE_HOURS == 2
+    assert m.MAX_LATE_HOURS["europe"] == 5 and m.BOOTSTRAP_LATE_HOURS == 2
 
 
 def test_the_dependency_ranges_have_a_ceiling():
@@ -332,7 +332,7 @@ def test_on_a_us_china_day_the_us_email_keeps_its_stories(monkeypatch, recorder)
     assert len(admitted) == 8
     stories = [entry(t, f"https://www.cnbc.com/2026/12/02/{i}.html") for i, t in enumerate(US_CHINA_DAY)]
     bars = lambda ticker: [day("2026-12-01"), day("2026-12-02")]       # noqa: E731
-    world = World(monkeypatch, at("2026-12-02 17:00"), bars, feeds={CNBC: stories})
+    world = World(monkeypatch, at("2026-12-02 18:00"), bars, feeds={CNBC: stories})
     run(monkeypatch, "--session", "europe")
     _, europe, _ = the_email(recorder)
     assert not any(t in europe for t in US_CHINA_DAY)
