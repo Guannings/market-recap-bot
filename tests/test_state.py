@@ -242,6 +242,16 @@ def test_an_old_record_is_a_fresh_start():
     assert m.FRESH_START_DAYS == 4 and m.BOOTSTRAP_LATE_HOURS == 2
 
 
+def test_the_newest_send_of_any_session_says_whether_the_bot_is_running():
+    """A bot that sent the US recap last night is running, however old its last Europe send is."""
+    record = {"sent": {"europe": at("2026-11-02 17:00"), "us": at("2026-12-01 23:30")}, "attempts": {}}
+    assert m.due_sessions(at("2026-12-02 20:00"), record) == ["europe"]          # three hours late: the long window
+    record = {"sent": {"europe": at("2026-12-01 17:00"), "us": at("2026-11-02 23:30")}, "attempts": {}}
+    assert m.due_sessions(at("2026-12-03 03:00"), record) == ["us"]              # the same, the other way round
+    both_old = {"sent": {"europe": at("2026-11-02 17:00"), "us": at("2026-11-02 23:30")}, "attempts": {}}
+    assert m.due_sessions(at("2026-12-02 20:00"), both_old) == []
+
+
 def test_a_bot_that_is_running_keeps_the_long_window_over_a_weekend():
     friday = {"sent": {"europe": at("2026-12-04 17:00"), "us": at("2026-12-04 23:30")}, "attempts": {}}
     assert m.due_sessions(at("2026-12-07 22:30"), friday) == ["europe"]       # Monday, 5.5 h late, 71 h after Friday's

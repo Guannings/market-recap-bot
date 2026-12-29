@@ -380,7 +380,7 @@ def test_a_mover_that_is_still_trading_says_so():
             "eu": [row("DAX (Germany)", 100.38, 100.0)], "commodities": []}
     gainers, losers = m.top_movers(data)
     assert [n for n, _ in gainers] == ["S&P 500 (still trading)", "DAX"]
-    assert [n for n, _ in losers] == ["Dow Jones (just closed, may not be final)"]
+    assert [n for n, _ in losers] == ["Dow Jones (just closed)"]
     html = m.snapshot_html(dict(data, rates=[]), "us")
     assert "▲ S&amp;P 500 (still trading) +2.78%" in html
 

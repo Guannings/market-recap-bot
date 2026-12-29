@@ -166,8 +166,7 @@ for SESSION in $DUE; do
 done
 
 if [ -z "$FAILS" ]; then
-  rm -f "$COOL" "$COOL_ALT"
-  exit 0
+  exit 0                          # (a note whose time had passed was removed above, when it was read)
 fi
 
 # Write down when to look at this again BEFORE alerting. This job starts every

@@ -100,7 +100,8 @@ def test_a_crypto_price_is_marked_when_yahoos_newest_bar_is_not_todays(monkeypat
 
 
 def test_the_note_under_the_tables_covers_crypto_and_both_marks():
-    for words in ("the close of the day in the date line", "still trading", "just closed", "close of that earlier day",
+    for words in ("the close of the day in the date line", "still trading", "just closed", "it may not be the final figure yet",
+                  "close of that earlier day",
                   "its figure had not arrived", "crypto", "00:00 UTC"):
         assert words in m.TABLES_NOTE
 

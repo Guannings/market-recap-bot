@@ -81,7 +81,9 @@ class MailRecorder:
     """Stands in for smtplib.SMTP_SSL and writes down what it was asked to do."""
 
     calls: list = []
-    fail_first = 0
+    fail_first = 0              # how many connections fail before one works
+    connect_error = None        # what a failed connection raises (a refused connection when not set)
+    login_error = None          # raised by login()
     refuse: dict = {}           # what sendmail() answers: the recipients the server would not take
     quit_error = None           # raised by quit(), after the message has been taken
     quits = 0
@@ -89,7 +91,7 @@ class MailRecorder:
     def __init__(self, host, port, timeout=None, context=None):
         type(self).calls.append(("connect", host, port, timeout, context))
         if len([c for c in type(self).calls if c[0] == "connect"]) <= type(self).fail_first:
-            raise OSError("connection refused")
+            raise type(self).connect_error or OSError("connection refused")
 
     def __enter__(self):
         return self
@@ -100,6 +102,8 @@ class MailRecorder:
 
     def login(self, user, password):
         type(self).calls.append(("login", user, password))
+        if type(self).login_error is not None:
+            raise type(self).login_error
 
     def sendmail(self, sender, to, text):
         type(self).calls.append(("sendmail", sender, tuple(to), text))
@@ -118,6 +122,7 @@ def recorder(monkeypatch):
 
     MailRecorder.calls, MailRecorder.fail_first = [], 0
     MailRecorder.refuse, MailRecorder.quit_error, MailRecorder.quits = {}, None, 0
+    MailRecorder.connect_error = MailRecorder.login_error = None
     monkeypatch.setattr(m.smtplib, "SMTP_SSL", MailRecorder)
     monkeypatch.setenv("GMAIL_ADDRESS", "bot@example.test")
     monkeypatch.setenv("GMAIL_APP_PASSWORD", "not-a-real-password")

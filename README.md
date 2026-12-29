@@ -18,9 +18,9 @@ stories, and other non-market noise are filtered out.
 
 **Every figure belongs to the day in the date line, or says which day it is from.**
 A row is the close of that day only once its own market's session has ended.
-Otherwise the row is marked: *still trading*, *just closed, may not be final*, or,
-when that market had no session that day (a holiday there), the day of its last
-close, as in *close of Thu 24 Dec*. See [What each figure is](#what-each-figure-is).
+Otherwise the row is marked: *still trading*, *just closed* (the figure may not be
+final yet), or, when that market had no session that day (a holiday there), the
+day of its last close, as in *close of Thu 24 Dec*. See [What each figure is](#what-each-figure-is).
 
 Each email carries a **crypto section** for BTC and ETH. The headlines come
 from five English crypto desks (The Block, Decrypt, Bitcoin Magazine, CoinDesk,
@@ -291,7 +291,7 @@ time zone and end of the regular session).
 |---|---|
 | nothing | the close of the recap's day |
 | *still trading* | the session is under way: the price when the email was sent |
-| *just closed, may not be final* | the session ended less than 90 minutes ago: at the bell the figure is the last traded value, the official close replaces it later, and Yahoo shows most indices 15 to 20 minutes late |
+| *just closed* | the session ended less than 90 minutes ago, and the figure may not be final yet: at the bell it is the last traded value, the official close replaces it later, and Yahoo shows most indices 15 to 20 minutes late |
 | *close of Thu 24 Dec* | an earlier close: the market had no session on the recap's day (a holiday there), or its figure for that day did not arrive |
 
 A table's heading says "(close)" only when every row under it is one. FX,
@@ -327,8 +327,8 @@ row can say *still trading* until the usual closing time.
 **The Europe recap in winter.** Its slot, 17:00 UTC, is half an hour after the
 European bells in winter and an hour and a half after them in summer. So from
 late October to late March the European rows of an on-time Europe recap read
-*just closed, may not be final*: they are the figures Yahoo holds at that minute,
-and they were not the final ones on the days checked. For final closes in winter,
+*just closed*: they are the figures Yahoo holds at that minute, and those were not
+the final ones on the days checked. For final closes in winter,
 set the Europe slot in `SESSION_SLOTS_UTC` to 18:00 UTC.
 
 Percent change for indices, FX, and commodities, where $P$ is the row's figure and

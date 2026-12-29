@@ -97,6 +97,7 @@ def test_a_link_is_judged_by_its_site_not_by_the_headline_inside_it(link, blocke
     ("https://ENGLISH.NEWS.CN./a", True),
     ("https://www.cnn.com/2026/12/01/business/a-story", False),   # .cnn.com is not .cn
     ("https://example.cn.com/a", False),
+    ("http://intranet-cn/a", False),                              # ".cn" is an ending with its dot
     ("https://www.bbc.co.uk/news/world-asia-china-123", False),
     # the other sites the list did not know
     ("https://english.cctv.com/a", True),

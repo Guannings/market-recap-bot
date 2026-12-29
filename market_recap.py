@@ -760,7 +760,7 @@ def bar_status(ticker, asof, now):
                 a later one: a close
       "live"    the market is in today's session: the price is still moving
       "settling" today's session ended less than CLOSE_GRACE_MINUTES ago: the
-                bar may not hold the final figure yet
+                bar may not hold the final figure yet ("just closed")
       "old"     the market has had a later weekday session than this bar (a
                 holiday there, or data that did not arrive): an earlier close
       "latest"  an instrument with no daily close to wait for
@@ -833,13 +833,15 @@ def row_status(ticker, asof, now, day):
 
 def row_mark(r):
     """The words that go next to a row that is not a close of the recap's day:
-    "still trading", "just closed, may not be final", or the day its close is
-    from. "" otherwise."""
+    "still trading", "just closed" (its figure may not be final yet), or the
+    day its close is from. "" otherwise. Short, because in winter every
+    European row of an on-time Europe recap carries one; the line under the
+    tables says what they mean."""
     status = r.get("status")
     if status == "live":
         return "still trading"
     if status == "settling":
-        return "just closed, may not be final"
+        return "just closed"
     if status == "old" and r.get("asof"):
         return f"close of {r['asof'].strftime('%a %d %b')}"
     return ""
@@ -952,8 +954,9 @@ REGION_PATTERNS = {
         re.compile(r"\bChina\b"),
         # the currency, in lower case or as the headline's first word: not a surname
         re.compile(r"\byuan\b|^Yuan\b"),
-        # of India: not American Indian tribes, the Indian Ocean, Indian Wells
-        re.compile(r"(?<!American )\bIndians?\b"
+        # of India: not Indian tribes, the Indian Ocean, Indian Wells ("American
+        # Indian" needs no rule: "American" already files the story under United States)
+        re.compile(r"\bIndians?\b"
                    r"(?! (?i:tribes?|tribal|reservations?|country|nations?|ocean|wells|casinos?)\b)"),
         # India's rupee: not Pakistan's, Sri Lanka's, Nepal's or Mauritius's
         re.compile(r"(?<!Pakistani )(?<!Pakistan's )(?<!Lankan )(?<!Nepalese )(?<!Nepali )(?<!Mauritian )"
@@ -2476,9 +2479,10 @@ def watch_text(items):
 
 # One line under the tables on what the figures are.
 TABLES_NOTE = ("An index figure is the close of the day in the date line unless its row says "
-               "otherwise: \"still trading\" and \"just closed\" are the price when this was sent, "
-               "and a date is the close of that earlier day (the market had no session since, or "
-               "its figure had not arrived). FX, commodities and crypto trade around the clock: "
+               "otherwise: \"still trading\" and \"just closed\" are the price when this was sent "
+               "(just after a close it may not be the final figure yet), and a date is the close of "
+               "that earlier day (the market had no session since, or its figure had not arrived). "
+               "FX, commodities and crypto trade around the clock: "
                "their figure is the last price of that day so far, with the change since the "
                "previous daily bar (for crypto, since 00:00 UTC).")
 

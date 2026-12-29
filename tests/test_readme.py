@@ -122,9 +122,9 @@ def test_the_words_on_a_row_are_the_codes():
     now = dt.datetime(2026, 12, 29, 6, 38, tzinfo=dt.timezone.utc)
     marks = {status: m.row_mark({"status": status, "asof": dt.date(2026, 12, 24)})
              for status in ("close", "live", "settling", "old", "latest", None)}
-    assert marks == {"close": "", "live": "still trading", "settling": "just closed, may not be final",
+    assert marks == {"close": "", "live": "still trading", "settling": "just closed",
                      "old": "close of Thu 24 Dec", "latest": "", None: ""}
-    for words in ("*still trading*", "*just closed, may not be final*", "*close of Thu 24 Dec*"):
+    for words in ("*still trading*", "*just closed*", "*close of Thu 24 Dec*"):
         assert f"| {words} |" in README
     assert m.bar_status("^FTSE", dt.date(2026, 12, 24), now) == "old"          # the README's example is this week's
 

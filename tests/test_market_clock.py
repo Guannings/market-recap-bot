@@ -132,7 +132,7 @@ def test_the_heading_says_close_only_when_every_row_is_one():
     assert m.heading_for("Asia-Pacific", [hsi]) == "Asia-Pacific"
     assert m.row_mark(hsi) == "still trading"
     nikkei = row("Nikkei 225 (Japan)", "^N225", 60707.72, 59946.0, "2026-12-29", now)     # 15:38 in Tokyo
-    assert m.row_mark(nikkei) == "just closed, may not be final"
+    assert m.row_mark(nikkei) == "just closed"
     assert m.heading_for("Asia-Pacific", [nikkei]) == "Asia-Pacific"
     nothing = {"name": "x", "ticker": "^GDAXI", "last": None, "prev": None, "asof": None, "status": None}
     assert m.heading_for("Europe", [dax, nothing]) == "Europe (close)"      # a row without a figure claims nothing
@@ -163,7 +163,7 @@ def test_the_email_marks_the_rows_that_are_not_a_close():
     assert "  DAX (Germany): 26,454.58  (+0.57%)\n" in text
     assert "\nASIA-PACIFIC\n" in text and "LAST CLOSE" not in text
     assert "  Hang Seng (HK): 22,606.75  (+1.00%)  [still trading]" in text
-    assert "  TAIEX (Taiwan): 38,774.44  (+2.39%)  [just closed, may not be final]" in text     # 68 minutes after its bell
+    assert "  TAIEX (Taiwan): 38,774.44  (+2.39%)  [just closed]" in text     # 68 minutes after its bell
     assert m.TABLES_NOTE in text
     html = m.build_html(data, "Monday, December 28, 2026 (EU + US sessions)", "us")
     assert "FTSE 100 (UK) <span" in html and "· close of Thu 24 Dec</span>" in html
@@ -182,12 +182,12 @@ def test_the_europe_email_does_not_call_a_moving_us_price_a_prior_close():
     assert "PRIOR CLOSE" not in text
     assert "  S&P 500: 7,400.00  (+0.27%)  [still trading]" in text
     # 17:00 UTC is 18:00 in Frankfurt: the session ended at 17:30, half an hour ago, and the figures are not final yet
-    assert "  DAX (Germany): 26,454.58  (+0.57%)  [just closed, may not be final]" in text
-    assert "  STOXX Europe 600: 661.52  (+0.68%)  [just closed, may not be final]" in text
-    assert "STOXX Europe 600 (just closed, may not be final) 661.52 (+0.68%)" in text       # the snapshot line
+    assert "  DAX (Germany): 26,454.58  (+0.57%)  [just closed]" in text
+    assert "  STOXX Europe 600: 661.52  (+0.68%)  [just closed]" in text
+    assert "STOXX Europe 600 (just closed) 661.52 (+0.68%)" in text       # the snapshot line
     assert "\nEUROPE & UK\n" in text                          # one row is not a close yet: no "(close)"
     html = m.build_html(data, "Wednesday, December 02, 2026 (UK & Europe close)", "europe")
-    assert "STOXX Europe 600 <span" in html and "· just closed, may not be final</span>" in html
+    assert "STOXX Europe 600 <span" in html and "· just closed</span>" in html
 
 
 def test_an_older_close_is_not_one_of_todays_movers_and_is_dated_in_the_snapshot():
@@ -195,7 +195,7 @@ def test_an_older_close_is_not_one_of_todays_movers_and_is_dated_in_the_snapshot
     data["eu"][1]["prev"] = 9000.0                              # the stale FTSE would be the top gainer by far
     gainers, losers = m.top_movers(data)
     assert "FTSE 100" not in [name for name, _ in gainers + losers]
-    assert [name for name, _ in gainers][0] == "TAIEX (just closed, may not be final)"
+    assert [name for name, _ in gainers][0] == "TAIEX (just closed)"
     europe = m._snapshot_gauges(data, "europe")
     assert ("FTSE 100 (close of Thu 24 Dec)", "10,938.00") in [(g[0], g[1]) for g in europe]
     assert "DAX" in [g[0] for g in europe]
