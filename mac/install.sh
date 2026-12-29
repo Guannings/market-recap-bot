@@ -105,7 +105,9 @@ cp "$SRC/mac/run_due.sh" "$RUN/run_due.sh"
 cp "$SRC/.env" "$RUN/.env"
 chmod 600 "$RUN/.env"
 if [ ! -f "$RUN/.last_sent.json" ]; then
-  # First install: start from what has already been sent, so nothing repeats.
+  # First install: take the record this repository holds, so a headline GitHub
+  # already sent is not sent again. (A last-send record more than four days old
+  # counts as a fresh start: only a slot under two hours old is then sent.)
   for f in .sent_news.json .last_sent.json; do
     if curl -fsSL --max-time 20 "$STATE_URL/$f" -o "$RUN/$f.new" 2>/dev/null \
        && "$PY" -c 'import json, sys; json.load(open(sys.argv[1]))' "$RUN/$f.new" 2>/dev/null; then
@@ -140,6 +142,13 @@ echo "libraries installed"
 cd "$RUN"
 export PYTHONIOENCODING=utf-8 PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1
 "$VPY" market_recap.py --due >/dev/null || die "the bot does not start with this Python."
+# The Gmail login checks the server's certificate, which takes a list of
+# certificate authorities. The python.org Python has none until its "Install
+# Certificates" step is run; the bot then uses the list that came with the
+# libraries. With neither, no recap and no alert could be sent.
+"$VPY" -c 'import sys, market_recap as m; sys.exit(0 if m.gmail_tls().cert_store_stats().get("x509_ca") else 1)' \
+  || die "this Python knows no certificate authorities, so Gmail's certificate cannot be checked and nothing could be sent.
+If it is the python.org Python, open /Applications/Python 3.x and run \"Install Certificates.command\", then run this again."
 echo "test run without sending (about a minute)..."
 if "$VPY" market_recap.py --dry-run > "$RUN/.install_test.txt" 2>&1; then
   rm -f "$RUN/.install_test.txt"
@@ -161,6 +170,7 @@ GMAIL_OK=1
 import os
 import smtplib
 import socket
+import ssl
 import sys
 from email.mime.text import MIMEText
 
@@ -184,8 +194,14 @@ try:
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30, context=m.gmail_tls()) as server:
         server.login(sender, os.environ["GMAIL_APP_PASSWORD"])
         server.sendmail(sender, to, msg.as_string())
+except ssl.SSLCertVerificationError as e:
+    print("This Mac could not check Gmail's certificate (nothing was sent to it):", e.verify_message)
+    sys.exit(1)
+except smtplib.SMTPAuthenticationError:
+    print("Gmail refused the login: check GMAIL_ADDRESS and GMAIL_APP_PASSWORD in .env")
+    sys.exit(1)
 except Exception as e:  # noqa: BLE001
-    print("Gmail failed:", e)
+    print("The delivery test failed:", type(e).__name__, m._no_addresses(e))
     sys.exit(1)
 print("Gmail login: OK")
 print("delivery test sent to:", ", ".join(to), "(check that inbox)")
@@ -276,5 +292,5 @@ If the GitHub schedule is still on, turn it off or every recap arrives twice:
 github.com/Guannings/market-recap-bot > Actions > Market Recap Email > ... > Disable workflow
 EOF
 if [ "$GMAIL_OK" -ne 1 ]; then
-  printf '\nWARNING: Gmail refused the login or the delivery test from this Mac (message above).\nThe jobs are installed, but no recap can be sent until that is fixed in .env\n(then run this again).\n'
+  printf '\nWARNING: the delivery test from this Mac failed (its message is above).\nThe jobs are installed, but no recap can be sent until that is fixed. A login\nthat Gmail refuses is fixed in .env; then run this again.\n'
 fi

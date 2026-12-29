@@ -152,3 +152,90 @@ def test_no_form_of_address_survives_in_a_printed_error(address):
     assert "@" not in printed and "550 5.1.1 mailbox" in printed and "denied" in printed
     for piece in ("example", "localhost", "192.0.2.7", "exämple", "z.io"):
         assert piece not in printed
+
+
+# ----------------------------- a Python with no certificate authorities ------
+
+
+def empty_store(monkeypatch):
+    """What `ssl.create_default_context()` gives on the python.org build for macOS before its
+    "Install Certificates" command has been run: a context that checks, and knows no authority."""
+    monkeypatch.setattr(ssl, "create_default_context", lambda *a, **k: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
+    assert ssl.create_default_context().cert_store_stats()["x509_ca"] == 0
+
+
+def test_a_python_without_certificate_authorities_gets_certifis(monkeypatch):
+    """With an empty list every login was refused, the alert's too: silence. (On origin/main such a
+    Python sent, unchecked.)"""
+    empty_store(monkeypatch)
+    context = m.gmail_tls()
+    assert context.cert_store_stats()["x509_ca"] > 100              # certifi's list
+    assert context.check_hostname is True and context.verify_mode == ssl.CERT_REQUIRED
+
+
+def test_without_certifi_the_login_is_still_never_unchecked(monkeypatch):
+    import builtins
+    real_import = builtins.__import__
+
+    def no_certifi(name, *args, **kwargs):
+        if name == "certifi":
+            raise ImportError("not installed")
+        return real_import(name, *args, **kwargs)
+
+    empty_store(monkeypatch)
+    monkeypatch.setattr(builtins, "__import__", no_certifi)
+    context = m.gmail_tls()
+    assert context.cert_store_stats()["x509_ca"] == 0
+    assert context.check_hostname is True and context.verify_mode == ssl.CERT_REQUIRED      # it fails; it does not skip
+
+
+def test_a_python_with_its_own_authorities_keeps_them():
+    default = ssl.create_default_context().cert_store_stats()
+    if default["x509_ca"]:                                           # this machine's Python has a list of its own
+        assert m.gmail_tls().cert_store_stats() == default
+
+
+def test_the_feeds_and_the_data_sources_are_read_with_the_same_settings(monkeypatch):
+    import urllib.request
+
+    handlers = m._https_handlers()
+    assert len(handlers) == 1 and isinstance(handlers[0], urllib.request.HTTPSHandler)
+    assert handlers[0]._context.check_hostname is True and handlers[0]._context.verify_mode == ssl.CERT_REQUIRED
+    seen = {}
+
+    class Parser:                                                    # stands in for the feedparser module
+        @staticmethod
+        def parse(url, **kwargs):
+            seen[url] = kwargs
+            return "parsed"
+
+    import sys
+    monkeypatch.setitem(sys.modules, "feedparser", Parser)
+    monkeypatch.setattr(m, "_FEED_CACHE", {})
+    assert m._parse_feed("https://feeds.example.test/rss") == "parsed"
+    assert m._parse_feed("https://feeds.example.test/rss") == "parsed" and len(seen) == 1       # read once a run
+    (handler,) = seen["https://feeds.example.test/rss"]["handlers"]
+    assert isinstance(handler, urllib.request.HTTPSHandler) and handler._context.verify_mode == ssl.CERT_REQUIRED
+
+
+def test_a_json_request_goes_through_the_checking_opener(monkeypatch):
+    import io
+    import urllib.request
+
+    asked = {}
+
+    class Opener:
+        def open(self, request, timeout=None):
+            asked["url"], asked["timeout"], asked["agent"] = request.full_url, timeout, request.get_header("User-agent")
+            return io.BytesIO(b'{"data": [1, 2]}')
+
+    def build(*handlers):
+        asked["handlers"] = handlers
+        return Opener()
+
+    monkeypatch.setattr(urllib.request, "build_opener", build)
+    assert m._get_json("https://api.example.test/v1", {"a": "1,2", "b": "x y"}) == {"data": [1, 2]}
+    assert asked["url"] == "https://api.example.test/v1?a=1,2&b=x+y" and asked["timeout"] == 12
+    assert asked["agent"] == "market-recap-bot/1.0"
+    (handler,) = asked["handlers"]
+    assert isinstance(handler, urllib.request.HTTPSHandler) and handler._context.check_hostname is True

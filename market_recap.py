@@ -1168,7 +1168,7 @@ def _parse_feed(url):
     news and crypto feeds, and each should be downloaded only once per run."""
     if url not in _FEED_CACHE:
         import feedparser
-        _FEED_CACHE[url] = feedparser.parse(url)
+        _FEED_CACHE[url] = feedparser.parse(url, handlers=_https_handlers())
     return _FEED_CACHE[url]
 
 
@@ -1555,9 +1555,10 @@ def _get_json(url, params=None, timeout=12, tries=2):
     req = urllib.request.Request(url, headers={
         "User-Agent": "market-recap-bot/1.0", "Accept": "application/json"})
     last_err = None
+    opener = urllib.request.build_opener(*_https_handlers())
     for attempt in range(1, tries + 1):
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with opener.open(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except Exception as e:  # noqa: BLE001
             last_err = e
@@ -2620,9 +2621,33 @@ def gmail_tls():
     """The TLS settings for the Gmail login: check the server's certificate and
     its name. Without a `context`, smtplib.SMTP_SSL checks neither (Python uses
     an unverified one for it), and the address and app password would go to
-    whoever answers on that port."""
+    whoever answers on that port.
+
+    A checking context is only as good as the list of certificate authorities
+    this Python knows. The python.org build for macOS knows none until its
+    "Install Certificates" command has been run: with it every login would be
+    refused, the failure alert's included, and nothing would arrive. When the
+    list is empty, the one that comes with `certifi` (a requirement) is used.
+    Without certifi the context stays empty and the login fails: it is never
+    made unchecked."""
     import ssl
-    return ssl.create_default_context()
+    context = ssl.create_default_context()
+    if not context.cert_store_stats().get("x509_ca"):
+        try:
+            import certifi
+            context.load_verify_locations(cafile=certifi.where())
+        except Exception:  # noqa: BLE001
+            pass
+    return context
+
+
+def _https_handlers():
+    """What the bot's own HTTPS requests are made with: the same checking
+    context. On a Python with no certificate authorities the feeds and the
+    crypto sources failed their handshake too, and no line said so: the recap
+    simply came without headlines."""
+    import urllib.request
+    return [urllib.request.HTTPSHandler(context=gmail_tls())]
 
 
 def _no_addresses(text):

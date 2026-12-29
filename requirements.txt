@@ -6,3 +6,7 @@
 yfinance>=0.2.40,<2
 feedparser>=6.0.11,<7
 pandas<4
+# The certificate authorities used when this Python has none of its own (see
+# gmail_tls). It comes with yfinance anyway. It is a list, versioned by date:
+# no upper bound, a newer list should be picked up.
+certifi>=2024.2.2

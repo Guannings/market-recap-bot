@@ -131,8 +131,10 @@ the US session that just closed.
 ### Option A — cron (Linux/macOS)
 ```cron
 # 7:30am Tue–Sat, GMT+8 machine
-30 7 * * 2-6 cd /path/to/market-recap-bot && source .env && /usr/bin/python3 market_recap.py >> recap.log 2>&1
+30 7 * * 2-6 cd /path/to/market-recap-bot && . ./.env && /usr/bin/python3 market_recap.py >> recap.log 2>&1
 ```
+(`. ./.env` and not `source .env`: cron runs `/bin/sh`, which on Debian and Ubuntu
+has no `source`.)
 
 ### Option B — Windows Task Scheduler
 Create a Basic Task → Daily 7:30am → Action: `python.exe` with argument
@@ -411,7 +413,11 @@ before the live `--dry-run` smoke tests.
 - The two record files are replaced whole (written beside the old one, then
   renamed), so a run that is cut short cannot leave an empty record.
 - The Gmail login is made over a connection that checks the server's certificate
-  (Python's `smtplib.SMTP_SSL` checks nothing unless it is given a context).
+  (Python's `smtplib.SMTP_SSL` checks nothing unless it is given a context). The
+  check needs a list of certificate authorities. A Python that has none (the
+  python.org installer for macOS, until its "Install Certificates" step is run)
+  gets the list that comes with `certifi`; the feeds and the crypto sources are
+  read with the same settings.
 - A run prints how many recipients a recap went to, never an address: on GitHub
   the log of a run is public.
 - Keep your `.env` private — never commit it. (`.gitignore` already excludes it;

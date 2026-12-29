@@ -300,7 +300,7 @@ def test_the_dependency_ranges_have_a_ceiling():
     import pathlib
     lines = [line.strip() for line in (pathlib.Path(m.__file__).parent / "requirements.txt").read_text().splitlines()
              if line.strip() and not line.startswith("#")]
-    assert lines == ["yfinance>=0.2.40,<2", "feedparser>=6.0.11,<7", "pandas<4"]
+    assert lines == ["yfinance>=0.2.40,<2", "feedparser>=6.0.11,<7", "pandas<4", "certifi>=2024.2.2"]
 
 
 # ----------------------------- which email a story is in ----------------------
